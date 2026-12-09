@@ -801,6 +801,62 @@ def apply_patches():
             save_original(backups, conn_log_path)
             conn_log_path.write_text(modified, encoding="utf-8")
 
+    # 4k. Never lock out Flutter focus on Web via HiddenWindowFocusGuard / hidden desktop window state
+    # (Fixes issue #3: silentLaunch=true or window.hide() leaves Window._shown == false permanently on Web)
+    window_path = FLCLASH_DIR / "lib" / "common" / "window.dart"
+    if window_path.exists():
+        content = window_path.read_text(encoding="utf-8")
+        modified = content
+        modified = modified.replace(
+            "  final _shown = ValueNotifier(false);",
+            "  final _shown = ValueNotifier(true);",
+            1,
+        )
+        modified = modified.replace(
+            "  Future<void> _hideWindow() => _turn(false, desktopWindow.hide);",
+            "  Future<void> _hideWindow() async {}",
+            1,
+        )
+        if modified != content:
+            save_original(backups, window_path)
+            window_path.write_text(modified, encoding="utf-8")
+
+    application_path = FLCLASH_DIR / "lib" / "application.dart"
+    if application_path.exists():
+        content = application_path.read_text(encoding="utf-8")
+        target_guard = (
+            "        final desktopWindow = window;\n"
+            "        return desktopWindow == null\n"
+            "            ? prismApp\n"
+            "            : HiddenWindowFocusGuard(\n"
+            "                shown: desktopWindow.shown,\n"
+            "                child: prismApp,\n"
+            "              );"
+        )
+        if target_guard in content:
+            save_original(backups, application_path)
+            application_path.write_text(
+                content.replace(target_guard, "        return prismApp;", 1),
+                encoding="utf-8",
+            )
+
+    bootstrap_path = FLCLASH_DIR / "lib" / "bootstrap.dart"
+    if bootstrap_path.exists():
+        content = bootstrap_path.read_text(encoding="utf-8")
+        target_silent = (
+            "    if (!_container.read(appSettingProvider).silentLaunch) {\n"
+            "      unawaited(window?.show());\n"
+            "    } else {\n"
+            "      unawaited(window?.hide());\n"
+            "    }"
+        )
+        if target_silent in content:
+            save_original(backups, bootstrap_path)
+            bootstrap_path.write_text(
+                content.replace(target_silent, "    unawaited(window?.show());", 1),
+                encoding="utf-8",
+            )
+
     # 5. Rewrite imports in FlClash/lib/**/*.dart (excluding lib/web_shim/**)
     patched_count = 0
     for dart_file in (FLCLASH_DIR / "lib").rglob("*.dart"):
