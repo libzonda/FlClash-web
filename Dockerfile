@@ -99,5 +99,4 @@ VOLUME ["/data"]
 EXPOSE 80 9090 7890
 
 ENTRYPOINT ["/usr/local/bin/FlClash-web"]
-CMD ["--listen", "0.0.0.0:80", "--data-dir", "/data"]
 
