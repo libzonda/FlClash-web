@@ -962,6 +962,24 @@ class ProcessResult {
   ProcessResult(this.pid, this.exitCode, this.stdout, this.stderr);
 }
 
+class _ProcessStdinSink extends _MemoryIOSink {
+  final void Function(String data) _onClosed;
+  bool _notified = false;
+
+  _ProcessStdinSink(this._onClosed);
+
+  @override
+  Future<dynamic> close() async {
+    if (!_notified) {
+      _notified = true;
+      final bytes = _builder.takeBytes();
+      final text = utf8.decode(bytes, allowMalformed: true).trim();
+      _onClosed(text);
+    }
+    return super.close();
+  }
+}
+
 class Process {
   static int _nextPid = 1000;
 
@@ -972,9 +990,20 @@ class Process {
       StreamController<List<int>>.broadcast();
   final StreamController<List<int>> _stderrController =
       StreamController<List<int>>.broadcast();
-  final IOSink stdin = IOSink();
+  late final IOSink stdin;
+  bool _startedNotified = false;
 
-  Process._(this.pid, this._address);
+  Process._(this.pid, this._address) {
+    stdin = _ProcessStdinSink(_notifyStarted);
+  }
+
+  void _notifyStarted(String sessionId) {
+    if (_startedNotified) return;
+    _startedNotified = true;
+    scheduleMicrotask(() {
+      WebCoreBridge.instance.notifyProcessStarted(_address, pid, sessionId);
+    });
+  }
 
   Stream<List<int>> get stdout => _stdoutController.stream;
   Stream<List<int>> get stderr => _stderrController.stream;
@@ -1001,11 +1030,7 @@ class Process {
   }) async {
     final childPid = ++_nextPid;
     final address = arguments.isNotEmpty ? arguments.first : '';
-    final proc = Process._(childPid, address);
-    scheduleMicrotask(() {
-      WebCoreBridge.instance.notifyProcessStarted(address, childPid);
-    });
-    return proc;
+    return Process._(childPid, address);
   }
 
   static Future<ProcessResult> run(
@@ -1904,7 +1929,129 @@ class RawZLibFilter {
   }
 }
 
+class TransferableTypedData {
+  Uint8List? _bytes;
+
+  TransferableTypedData._(this._bytes);
+
+  factory TransferableTypedData.fromList(List<TypedData> list) {
+    final builder = BytesBuilder(copy: false);
+    for (final chunk in list) {
+      builder.add(
+        chunk.buffer.asUint8List(chunk.offsetInBytes, chunk.lengthInBytes),
+      );
+    }
+    return TransferableTypedData._(builder.takeBytes());
+  }
+
+  ByteBuffer materialize() {
+    final bytes = _bytes;
+    if (bytes == null) {
+      throw ArgumentError('TransferableTypedData has already been materialized');
+    }
+    _bytes = null;
+    return bytes.buffer;
+  }
+}
+
+class SendPort {
+  final ReceivePort _target;
+
+  SendPort._(this._target);
+
+  int get nativePort => 0;
+
+  void send(Object? message) {
+    _target._enqueue(message);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is SendPort && identical(_target, other._target));
+
+  @override
+  int get hashCode => identityHashCode(_target);
+}
+
+class ReceivePort extends Stream<dynamic> {
+  final StreamController<dynamic> _controller = StreamController<dynamic>();
+  late final SendPort _sendPort = SendPort._(this);
+  bool _closed = false;
+
+  ReceivePort([String debugName = '']);
+
+  SendPort get sendPort => _sendPort;
+
+  void _enqueue(Object? message) {
+    if (_closed || _controller.isClosed) return;
+    scheduleMicrotask(() {
+      if (!_closed && !_controller.isClosed) {
+        _controller.add(message);
+      }
+    });
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_controller.close());
+  }
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic message)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return _controller.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+}
+
 class Isolate {
+  static const int immediate = 0;
+  static const int beforeNextEvent = 1;
+
+  final String? debugName;
+  bool _killed = false;
+
+  Isolate._({this.debugName});
+
+  void kill({int priority = beforeNextEvent}) {
+    _killed = true;
+  }
+
+  static Future<Isolate> spawn<T>(
+    void Function(T message) entryPoint,
+    T message, {
+    bool paused = false,
+    bool errorsAreFatal = true,
+    SendPort? onExit,
+    SendPort? onError,
+    String? debugName,
+  }) async {
+    final isolate = Isolate._(debugName: debugName);
+    scheduleMicrotask(() {
+      if (isolate._killed) return;
+      runZonedGuarded(
+        () {
+          entryPoint(message);
+        },
+        (error, stack) {
+          if (onError != null && !isolate._killed) {
+            onError.send(<Object?>[error.toString(), stack.toString()]);
+          }
+        },
+      );
+    });
+    return isolate;
+  }
+
   static Future<R> run<R>(
     FutureOr<R> Function() computation, {
     String? debugName,

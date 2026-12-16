@@ -1,15 +1,15 @@
-package core
+package server
 
 import (
 	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,18 +17,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsutil"
-	"github.com/metacubex/mihomo/log"
 )
 
 type WebServerOptions struct {
 	ListenAddr string
 	DataDir    string
 	WebDir     string
+	ConcordBin string
 	EmbeddedFS fs.FS
 }
 
@@ -37,101 +36,120 @@ type wsClient struct {
 	mu   sync.Mutex
 }
 
-func (c *wsClient) sendBytes(payload []byte) error {
+func (c *wsClient) SendText(payload []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	return wsutil.WriteServerMessage(c.conn, ws.OpText, payload)
 }
 
-var (
-	webClientsMu   sync.RWMutex
-	webClients     = make(map[*wsClient]struct{})
-	webDataDir     string
-	webStartTimeMs atomic.Int64
-)
+func (c *wsClient) Close() error {
+	return c.conn.Close()
+}
 
-func broadcastWebEvent(payload []byte) {
-	webClientsMu.RLock()
-	clients := make([]*wsClient, 0, len(webClients))
-	for c := range webClients {
-		clients = append(clients, c)
+type WebServer struct {
+	opts    WebServerOptions
+	dataDir string
+	bridge  *ConcordBridge
+	mux     *http.ServeMux
+}
+
+func NewWebServer(opts WebServerOptions) (*WebServer, error) {
+	absDataDir, err := filepath.Abs(opts.DataDir)
+	if err != nil {
+		return nil, err
 	}
-	webClientsMu.RUnlock()
+	if err := os.MkdirAll(absDataDir, 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.MkdirAll(filepath.Join(absDataDir, "profiles"), 0o755)
+	_ = os.MkdirAll(filepath.Join(absDataDir, "providers"), 0o755)
+	_ = os.MkdirAll(filepath.Join(absDataDir, ".tmp"), 0o755)
 
-	for _, c := range clients {
-		if err := c.sendBytes(payload); err != nil {
-			webClientsMu.Lock()
-			delete(webClients, c)
-			webClientsMu.Unlock()
-			_ = c.conn.Close()
+	bridge := NewConcordBridge(opts.ConcordBin, absDataDir)
+	if err := bridge.Start(); err != nil {
+		log.Printf("[FlClash-web] Warning: initial Concord startup failed (%v); will retry on client connect", err)
+	}
+
+	s := &WebServer{
+		opts:    opts,
+		dataDir: absDataDir,
+		bridge:  bridge,
+		mux:     http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s, nil
+}
+
+func (s *WebServer) Close() {
+	if s.bridge != nil {
+		s.bridge.Close()
+	}
+}
+
+func (s *WebServer) ListenAndServe() error {
+	log.Printf("[FlClash-web] Web UI & Concord Server listening on http://%s (data-dir: %s)", s.opts.ListenAddr, s.dataDir)
+	return http.ListenAndServe(s.opts.ListenAddr, s.mux)
+}
+
+func (s *WebServer) registerRoutes() {
+	s.mux.HandleFunc("/ws/core", s.handleWebSocketCore)
+	s.mux.HandleFunc("/api/fs/snapshot", s.handleFsSnapshot)
+	s.mux.HandleFunc("/api/fs/interfaces", s.handleFsInterfaces)
+	s.mux.HandleFunc("/api/fs/stat", s.handleFsStat)
+	s.mux.HandleFunc("/api/fs/read", s.handleFsRead)
+	s.mux.HandleFunc("/api/fs/write", s.handleFsWrite)
+	s.mux.HandleFunc("/api/fs/mkdir", s.handleFsMkdir)
+	s.mux.HandleFunc("/api/fs/delete", s.handleFsDelete)
+	s.mux.HandleFunc("/api/fs/rename", s.handleFsRename)
+	s.mux.HandleFunc("/api/fs/copy", s.handleFsCopy)
+	s.mux.HandleFunc("/api/http-proxy", s.handleHttpProxy)
+
+	var staticFS fs.FS
+	if s.opts.WebDir != "" {
+		if info, err := os.Stat(s.opts.WebDir); err == nil && info.IsDir() {
+			staticFS = os.DirFS(s.opts.WebDir)
 		}
 	}
-}
+	if staticFS == nil && s.opts.EmbeddedFS != nil {
+		staticFS = s.opts.EmbeddedFS
+	}
 
-// webEventSink implements ipcConn so server.go's deliverEvent -> send(data)
-// frames are captured and broadcast to all connected WebSocket clients.
-type webEventSink struct {
-	mu       sync.Mutex
-	buf      bytes.Buffer
-	expected int
-}
-
-func (s *webEventSink) Read(p []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func (s *webEventSink) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.buf.Write(p)
-	for {
-		if s.expected == 0 {
-			if s.buf.Len() < 4 {
-				break
+	fileServer := http.FileServer(http.FS(staticFS))
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if staticFS == nil {
+			http.Error(w, "FlClash-web static assets not found", http.StatusNotFound)
+			return
+		}
+		cleanPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+		if cleanPath == "" || cleanPath == "." {
+			cleanPath = "index.html"
+		}
+		if _, err := fs.Stat(staticFS, cleanPath); err != nil {
+			indexBytes, readErr := fs.ReadFile(staticFS, "index.html")
+			if readErr == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(indexBytes)
+				return
 			}
-			var lenBuf [4]byte
-			_, _ = s.buf.Read(lenBuf[:])
-			s.expected = int(binary.LittleEndian.Uint32(lenBuf[:]))
-			if s.expected == 0 {
-				continue
-			}
 		}
-		if s.buf.Len() < s.expected {
-			break
+		if strings.HasSuffix(cleanPath, ".wasm") {
+			w.Header().Set("Content-Type", "application/wasm")
 		}
-		frame := make([]byte, s.expected)
-		_, _ = s.buf.Read(frame)
-		s.expected = 0
-		go broadcastWebEvent(frame)
-	}
-	return len(p), nil
+		fileServer.ServeHTTP(w, r)
+	})
 }
 
-func (s *webEventSink) Close() error {
-	return nil
-}
-
-func (s *webEventSink) SetWriteDeadline(t time.Time) error {
-	return nil
-}
-
-func installWebEventSink() {
-	connMu.Lock()
-	conn = &webEventSink{}
-	deliveryFailureReported.Store(false)
-	connMu.Unlock()
-}
-
-func resolveVirtualPath(vpath string) (string, error) {
+func (s *WebServer) resolveVirtualPath(vpath string) (string, error) {
 	cleaned := filepath.Clean("/" + strings.TrimSpace(vpath))
 	if cleaned == "/data" {
-		return webDataDir, nil
+		return s.dataDir, nil
 	}
 	if strings.HasPrefix(cleaned, "/data/") {
 		rel := strings.TrimPrefix(cleaned, "/data/")
-		target := filepath.Join(webDataDir, rel)
-		absData, err := filepath.Abs(webDataDir)
+		target := filepath.Join(s.dataDir, rel)
+		absData, err := filepath.Abs(s.dataDir)
 		if err != nil {
 			return "", err
 		}
@@ -145,14 +163,13 @@ func resolveVirtualPath(vpath string) (string, error) {
 		return absTarget, nil
 	}
 	if strings.HasPrefix(cleaned, "/tmp") {
-		tmpBase := filepath.Join(webDataDir, ".tmp")
+		tmpBase := filepath.Join(s.dataDir, ".tmp")
 		_ = os.MkdirAll(tmpBase, 0o755)
 		rel := strings.TrimPrefix(cleaned, "/tmp")
-		target := filepath.Join(tmpBase, rel)
-		return target, nil
+		return filepath.Join(tmpBase, rel), nil
 	}
 	rel := strings.TrimPrefix(cleaned, "/")
-	return filepath.Join(webDataDir, rel), nil
+	return filepath.Join(s.dataDir, rel), nil
 }
 
 type vfsEntry struct {
@@ -169,23 +186,17 @@ type netInterfaceInfo struct {
 	IsTun     bool     `json:"isTun,omitempty"`
 }
 
-func isClashTunName(name string) bool {
-	if currentConfig != nil && currentConfig.General != nil && currentConfig.General.Tun.Device != "" {
-		if strings.EqualFold(name, currentConfig.General.Tun.Device) {
-			return true
-		}
+func isClashTunName(name string, trackedDevice string) bool {
+	if trackedDevice != "" && strings.EqualFold(name, trackedDevice) {
+		return true
 	}
 	lower := strings.ToLower(name)
-	for _, prefix := range []string{"flclash", "meta", "mihomo", "utun"} {
+	for _, prefix := range []string{"flclash", "concord", "meta", "mihomo", "utun"} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
 	}
 	return false
-}
-
-func isClashTunInterface(iface net.Interface) bool {
-	return isClashTunName(iface.Name)
 }
 
 func isContainerOrBridgeInterface(iface net.Interface) bool {
@@ -210,7 +221,7 @@ func isPrimaryLanInterfaceName(name string) bool {
 	return false
 }
 
-func collectNetworkInterfaces() []netInterfaceInfo {
+func collectNetworkInterfaces(trackedTunDevice string) []netInterfaceInfo {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
@@ -223,7 +234,7 @@ func collectNetworkInterfaces() []netInterfaceInfo {
 			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 				continue
 			}
-			isTun := isClashTunInterface(iface)
+			isTun := isClashTunName(iface.Name, trackedTunDevice)
 			if !isTun && skipContainer && isContainerOrBridgeInterface(iface) {
 				continue
 			}
@@ -293,7 +304,7 @@ func prioritizeRequestLanInterface(ifaces []netInterfaceInfo, reqHost string, en
 
 	lanIP := ip.String()
 	tunCount := 0
-	for tunCount < len(ifaces) && (ifaces[tunCount].IsTun || isClashTunName(ifaces[tunCount].Name)) {
+	for tunCount < len(ifaces) && (ifaces[tunCount].IsTun || isClashTunName(ifaces[tunCount].Name, "")) {
 		tunCount++
 	}
 
@@ -324,14 +335,17 @@ func prioritizeRequestLanInterface(ifaces []netInterfaceInfo, reqHost string, en
 	return reordered
 }
 
-func handleFsInterfaces(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsInterfaces(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	tracked := ""
+	if s.bridge != nil {
+		tracked = s.bridge.TrackedTunDevice()
+	}
 	ifaces := prioritizeRequestLanInterface(
-		collectNetworkInterfaces(),
+		collectNetworkInterfaces(tracked),
 		r.Host,
 		os.Getenv("FLCLASH_LAN_IP"),
 	)
-
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"networkInterfaces": ifaces,
 	})
@@ -348,13 +362,13 @@ func shouldInlineSnapshotFile(name string, size int64) bool {
 	return true
 }
 
-func handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
 	var entries []vfsEntry
-	_ = filepath.WalkDir(webDataDir, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(s.dataDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		rel, err := filepath.Rel(webDataDir, path)
+		rel, err := filepath.Rel(s.dataDir, path)
 		if err != nil {
 			return nil
 		}
@@ -389,29 +403,29 @@ func handleFsSnapshot(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
-	listening := isRunning.Load()
-	startTimeMs := webStartTimeMs.Load()
-	if listening && startTimeMs == 0 {
-		startTimeMs = time.Now().UnixMilli()
-		webStartTimeMs.Store(startTimeMs)
-	} else if !listening {
-		startTimeMs = 0
+	listening := false
+	startTimeMs := int64(0)
+	tracked := ""
+	if s.bridge != nil {
+		listening = s.bridge.IsRunning()
+		startTimeMs = s.bridge.StartTimeMs()
+		tracked = s.bridge.TrackedTunDevice()
 	}
 
 	resp := map[string]any{
 		"dataDir":           "/data",
 		"isListening":       listening,
 		"startTimeMs":       startTimeMs,
-		"networkInterfaces": collectNetworkInterfaces(),
+		"networkInterfaces": collectNetworkInterfaces(tracked),
 		"entries":           entries,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func handleFsStat(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsStat(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
-	realPath, err := resolveVirtualPath(vpath)
+	realPath, err := s.resolveVirtualPath(vpath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -419,9 +433,7 @@ func handleFsStat(w http.ResponseWriter, r *http.Request) {
 	info, err := os.Stat(realPath)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"exists": false,
-		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"exists": false})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -433,9 +445,9 @@ func handleFsStat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func handleFsRead(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsRead(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
-	realPath, err := resolveVirtualPath(vpath)
+	realPath, err := s.resolveVirtualPath(vpath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -456,14 +468,14 @@ func handleFsRead(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func handleFsWrite(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsWrite(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	vpath := r.URL.Query().Get("path")
 	mode := r.URL.Query().Get("mode")
-	realPath, err := resolveVirtualPath(vpath)
+	realPath, err := s.resolveVirtualPath(vpath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -477,8 +489,8 @@ func handleFsWrite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if webDataDir != "/data" && (strings.HasSuffix(vpath, "/config.yaml") || strings.Contains(vpath, "/config.yaml.")) {
-		body = bytes.ReplaceAll(body, []byte("/data/"), []byte(filepath.ToSlash(webDataDir)+"/"))
+	if s.dataDir != "/data" && (strings.HasSuffix(vpath, "/config.yaml") || strings.Contains(vpath, "/config.yaml.")) {
+		body = bytes.ReplaceAll(body, []byte("/data/"), []byte(filepath.ToSlash(s.dataDir)+"/"))
 	}
 	if mode == "append" {
 		f, err := os.OpenFile(realPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -513,9 +525,9 @@ func handleFsWrite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func handleFsMkdir(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsMkdir(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
-	realPath, err := resolveVirtualPath(vpath)
+	realPath, err := s.resolveVirtualPath(vpath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -528,14 +540,14 @@ func handleFsMkdir(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
-func handleFsDelete(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsDelete(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
-	realPath, err := resolveVirtualPath(vpath)
+	realPath, err := s.resolveVirtualPath(vpath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if realPath == webDataDir {
+	if realPath == s.dataDir {
 		http.Error(w, "cannot delete root data dir", http.StatusBadRequest)
 		return
 	}
@@ -544,7 +556,7 @@ func handleFsDelete(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
-func handleFsRename(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsRename(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		From string `json:"from"`
 		To   string `json:"to"`
@@ -553,12 +565,12 @@ func handleFsRename(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	fromPath, err := resolveVirtualPath(req.From)
+	fromPath, err := s.resolveVirtualPath(req.From)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	toPath, err := resolveVirtualPath(req.To)
+	toPath, err := s.resolveVirtualPath(req.To)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -580,7 +592,7 @@ func handleFsRename(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
-func handleFsCopy(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleFsCopy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		From string `json:"from"`
 		To   string `json:"to"`
@@ -589,12 +601,12 @@ func handleFsCopy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	fromPath, err := resolveVirtualPath(req.From)
+	fromPath, err := s.resolveVirtualPath(req.From)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	toPath, err := resolveVirtualPath(req.To)
+	toPath, err := s.resolveVirtualPath(req.To)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -655,7 +667,7 @@ type httpProxyResponse struct {
 	Error       string              `json:"error,omitempty"`
 }
 
-func handleHttpProxy(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleHttpProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -766,7 +778,7 @@ func handleHttpProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.SavePath != "" {
-		realPath, err := resolveVirtualPath(req.SavePath)
+		realPath, err := s.resolveVirtualPath(req.SavePath)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(httpProxyResponse{Ok: false, Error: err.Error()})
@@ -809,78 +821,18 @@ func handleHttpProxy(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(proxyResp)
 }
 
-func rewriteVirtualPathsInArguments(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
-		return raw
-	}
-	str := string(raw)
-
-	tmpDir := filepath.ToSlash(filepath.Join(webDataDir, ".tmp"))
-	if escapedTmpDir, err := json.Marshal(tmpDir); err == nil && len(escapedTmpDir) >= 2 {
-		tmpReplacement := string(escapedTmpDir[1 : len(escapedTmpDir)-1])
-		str = strings.ReplaceAll(str, `/tmp/`, tmpReplacement+`/`)
-		str = strings.ReplaceAll(str, `"/tmp"`, `"`+tmpReplacement+`"`)
-	}
-
-	if webDataDir != "/data" {
-		dataDirSlash := filepath.ToSlash(webDataDir)
-		if escapedDataDir, err := json.Marshal(dataDirSlash); err == nil && len(escapedDataDir) >= 2 {
-			dataReplacement := string(escapedDataDir[1 : len(escapedDataDir)-1])
-			str = strings.ReplaceAll(str, `/data/`, dataReplacement+`/`)
-			str = strings.ReplaceAll(str, `"/data"`, `"`+dataReplacement+`"`)
-		}
-	}
-	return json.RawMessage(str)
-}
-
-func rewriteRealPathsInResponse(data []byte) []byte {
-	if len(data) == 0 {
-		return data
-	}
-	str := string(data)
-
-	tmpDir := filepath.ToSlash(filepath.Join(webDataDir, ".tmp"))
-	if escapedTmpDir, err := json.Marshal(tmpDir); err == nil && len(escapedTmpDir) >= 2 {
-		tmpEscaped := string(escapedTmpDir[1 : len(escapedTmpDir)-1])
-		str = strings.ReplaceAll(str, tmpEscaped+`/`, `/tmp/`)
-		str = strings.ReplaceAll(str, `"`+tmpEscaped+`"`, `"/tmp"`)
-	}
-
-	if webDataDir != "/data" {
-		dataDirSlash := filepath.ToSlash(webDataDir)
-		if escapedDataDir, err := json.Marshal(dataDirSlash); err == nil && len(escapedDataDir) >= 2 {
-			dataEscaped := string(escapedDataDir[1 : len(escapedDataDir)-1])
-			str = strings.ReplaceAll(str, dataEscaped+`/`, `/data/`)
-			str = strings.ReplaceAll(str, `"`+dataEscaped+`"`, `"/data"`)
-		}
-	}
-	return []byte(str)
-}
-
-func handleWebSocketCore(w http.ResponseWriter, r *http.Request) {
+func (s *WebServer) handleWebSocketCore(w http.ResponseWriter, r *http.Request) {
 	conn, _, _, err := ws.UpgradeHTTP(r, w)
 	if err != nil {
-		log.Warnln("[FlClash-web] WebSocket upgrade failed: %v", err)
+		log.Printf("[FlClash-web] WebSocket upgrade failed: %v", err)
 		return
 	}
-	client := &wsClient{conn: conn}
-	webClientsMu.Lock()
-	webClients[client] = struct{}{}
-	webClientsMu.Unlock()
-
+	sink := &wsClient{conn: conn}
+	bc := s.bridge.RegisterClient(sink)
 	defer func() {
-		webClientsMu.Lock()
-		delete(webClients, client)
-		webClientsMu.Unlock()
+		s.bridge.UnregisterClient(bc)
 		_ = conn.Close()
 	}()
-
-	reply := func(data []byte) {
-		rewritten := rewriteRealPathsInResponse(data)
-		if err := client.sendBytes(rewritten); err != nil {
-			log.Warnln("[FlClash-web] WebSocket write error: %v", err)
-		}
-	}
 
 	for {
 		msg, op, err := wsutil.ReadClientData(conn)
@@ -890,94 +842,9 @@ func handleWebSocketCore(w http.ResponseWriter, r *http.Request) {
 		if op != ws.OpText && op != ws.OpBinary {
 			continue
 		}
-		call := &MethodCall{}
-		if err := json.Unmarshal(msg, call); err != nil {
-			log.Warnln("[FlClash-web] Invalid RPC frame: %v", err)
-			continue
-		}
-		call.Arguments = rewriteVirtualPathsInArguments(call.Arguments)
-		switch call.Method {
-		case CoreMethod("core.shutdown"), CoreMethod("shutdown"):
-			// Keep the server-side Clash core alive when a browser tab closes or resets
-			reply(encodeResponse(MethodResponse{ID: call.ID, Result: true}))
-			continue
-		case listenerStartMethod:
-			if webStartTimeMs.Load() == 0 {
-				webStartTimeMs.Store(time.Now().UnixMilli())
-			}
-		case listenerStopMethod:
-			webStartTimeMs.Store(0)
-		}
-		dispatchMethodCall(call, reply)
-	}
-}
-
-func StartWebServer(opts WebServerOptions) error {
-	// Disable file spilling so all RPC responses are sent inline over WebSocket
-	spillThreshold = 1 << 30
-
-	absDataDir, err := filepath.Abs(opts.DataDir)
-	if err != nil {
-		return err
-	}
-	webDataDir = absDataDir
-	if err := os.MkdirAll(webDataDir, 0o755); err != nil {
-		return err
-	}
-	_ = os.MkdirAll(filepath.Join(webDataDir, "profiles"), 0o755)
-	_ = os.MkdirAll(filepath.Join(webDataDir, "providers"), 0o755)
-	_ = os.MkdirAll(filepath.Join(webDataDir, ".tmp"), 0o755)
-
-	installWebEventSink()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws/core", handleWebSocketCore)
-	mux.HandleFunc("/api/fs/snapshot", handleFsSnapshot)
-	mux.HandleFunc("/api/fs/interfaces", handleFsInterfaces)
-	mux.HandleFunc("/api/fs/stat", handleFsStat)
-	mux.HandleFunc("/api/fs/read", handleFsRead)
-	mux.HandleFunc("/api/fs/write", handleFsWrite)
-	mux.HandleFunc("/api/fs/mkdir", handleFsMkdir)
-	mux.HandleFunc("/api/fs/delete", handleFsDelete)
-	mux.HandleFunc("/api/fs/rename", handleFsRename)
-	mux.HandleFunc("/api/fs/copy", handleFsCopy)
-	mux.HandleFunc("/api/http-proxy", handleHttpProxy)
-
-	var staticFS fs.FS
-	if opts.WebDir != "" {
-		if info, err := os.Stat(opts.WebDir); err == nil && info.IsDir() {
-			staticFS = os.DirFS(opts.WebDir)
-		}
-	}
-	if staticFS == nil && opts.EmbeddedFS != nil {
-		staticFS = opts.EmbeddedFS
-	}
-
-	fileServer := http.FileServer(http.FS(staticFS))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if staticFS == nil {
-			http.Error(w, "FlClash-web static assets not found", http.StatusNotFound)
+		if err := s.bridge.HandleClientFrame(bc, msg); err != nil {
+			log.Printf("[FlClash-web] Concord bridge error: %v", err)
 			return
 		}
-		cleanPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if cleanPath == "" || cleanPath == "." {
-			cleanPath = "index.html"
-		}
-		if _, err := fs.Stat(staticFS, cleanPath); err != nil {
-			indexBytes, readErr := fs.ReadFile(staticFS, "index.html")
-			if readErr == nil {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(indexBytes)
-				return
-			}
-		}
-		if strings.HasSuffix(cleanPath, ".wasm") {
-			w.Header().Set("Content-Type", "application/wasm")
-		}
-		fileServer.ServeHTTP(w, r)
-	})
-
-	log.Infoln("[FlClash-web] Web UI & Core Server listening on http://%s (data-dir: %s)", opts.ListenAddr, webDataDir)
-	return http.ListenAndServe(opts.ListenAddr, mux)
+	}
 }

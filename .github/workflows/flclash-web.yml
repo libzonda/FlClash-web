@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_tag:
-        description: 'Target upstream FlClash tag (leave "latest" for newest stable release, e.g. v0.9.4)'
+        description: 'Target upstream FlClash tag (leave "latest" for newest stable release, e.g. v0.9.6)'
         required: false
         default: 'latest'
         type: string
@@ -27,9 +27,11 @@ permissions:
 env:
   UPSTREAM_REPO: 'chen08209/FlClash'
   IMAGE_NAME: flclash-web
-  FLUTTER_VERSION: '3.50.1'
+  FLUTTER_VERSION: '3.50.2'
   GO_VERSION: '1.27.3'
   SQLITE3_WASM_VERSION: '3.7.0'
+  CA_BUNDLE: 'cacert-2026-09-25.pem'
+  CA_BUNDLE_SHA256: 'a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505'
 
 jobs:
   check-upstream:
@@ -55,7 +57,7 @@ jobs:
           echo "Triggered by event: ${EVENT_NAME}"
           echo "Target Upstream Repo: ${UPSTREAM_REPO}"
 
-          # Case 1: Triggered by manual tag push in current repo (e.g. git push origin v0.9.4)
+          # Case 1: Triggered by manual tag push in current repo (e.g. git push origin v0.9.6)
           if [ "${EVENT_NAME}" = "push" ] && [[ "${REF_NAME}" =~ ^v[0-9] ]]; then
             echo "Direct tag push detected: ${REF_NAME}"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
@@ -70,12 +72,12 @@ jobs:
             RELEASE_JSON=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null || true)
             UPSTREAM_TAG=$(echo "${RELEASE_JSON}" | jq -r '.tag_name // empty')
             UPSTREAM_NAME=$(echo "${RELEASE_JSON}" | jq -r '.name // empty')
-            
+
             if [ -z "${UPSTREAM_TAG}" ] || [ "${UPSTREAM_TAG}" = "null" ]; then
               echo "::warning::Failed to fetch latest release from ${UPSTREAM_REPO}, falling back to tags API..."
               UPSTREAM_TAG=$(gh api "repos/${UPSTREAM_REPO}/tags" --jq '.[0].name // empty' 2>/dev/null || true)
             fi
-            
+
             if [ -z "${UPSTREAM_TAG}" ] || [ "${UPSTREAM_TAG}" = "null" ]; then
               echo "::error::Could not resolve latest upstream tag from ${UPSTREAM_REPO}."
               exit 1
@@ -108,11 +110,11 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build-binaries-and-web:
-    name: Build Flutter Web & Standalone Binaries
+  build-web:
+    name: Build Native Flutter Web UI
     needs: check-upstream
     if: needs.check-upstream.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.build.outputs.version }}
     steps:
@@ -125,6 +127,16 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Checkout target upstream FlClash tag
+        env:
+          TARGET_TAG: ${{ needs.check-upstream.outputs.target_tag }}
+        run: |
+          set -e
+          git -C FlClash fetch origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}" 2>/dev/null || \
+          git -C FlClash fetch --tags origin 2>/dev/null || true
+          git -C FlClash checkout -q "${TARGET_TAG}"
+          git -C FlClash submodule update --init --recursive
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -132,31 +144,26 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: FlClash/core/go.sum
-
-      - name: Build Web & Standalone Binaries via build.sh
-        id: build
-        env:
-          FLCLASH_TAG: ${{ needs.check-upstream.outputs.target_tag }}
-          BUILD_ARCHS: "amd64 arm64"
+      - name: Download sqlite3.wasm
         run: |
-          ./build.sh
-          RAW_VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml | head -n 1)"
-          VERSION="${RAW_VER:-0.9.5}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "::notice title=FlClash Upstream Version::Built FlClash-web v${VERSION}"
+          mkdir -p overlay/web
+          if [ ! -f overlay/web/sqlite3.wasm ]; then
+            curl -fsSL "https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-${SQLITE3_WASM_VERSION}/sqlite3.wasm" \
+              -o overlay/web/sqlite3.wasm
+          fi
 
-      - name: Upload standalone binary artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: flclash-web-${{ steps.build.outputs.version }}-linux
-          path: dist/FlClash-web*
-          retention-days: 14
+      - name: Apply Web patches & build Flutter Web
+        id: build
+        run: |
+          set -e
+          RAW_VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml | head -n 1)"
+          VERSION="${RAW_VER:-0.9.6}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          python3 scripts/prepare_web.py --apply
+          cd FlClash
+          flutter pub get
+          flutter build web --release --no-tree-shake-icons --dart-define=APP_ENV=stable --build-name="${VERSION}"
+          echo "::notice title=FlClash Web UI::Built native Flutter Web bundle v${VERSION}"
 
       - name: Upload compiled Flutter Web dist
         uses: actions/upload-artifact@v4
@@ -165,25 +172,168 @@ jobs:
           path: FlClash/build/web
           retention-days: 7
 
+  build-concord:
+    name: Build Concord Core (linux/${{ matrix.arch }})
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - name: Use HTTPS for GitHub submodules
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Checkout target upstream FlClash tag
+        env:
+          TARGET_TAG: ${{ needs.check-upstream.outputs.target_tag }}
+        run: |
+          set -e
+          git -C FlClash fetch origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}" 2>/dev/null || \
+          git -C FlClash fetch --tags origin 2>/dev/null || true
+          git -C FlClash checkout -q "${TARGET_TAG}"
+          git -C FlClash submodule update --init --recursive
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev perl pkg-config
+
+      - name: Activate Concord pinned Rust toolchain
+        working-directory: FlClash/concord
+        run: rustc --version && cargo --version
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: concord-${{ matrix.arch }}
+          workspaces: FlClash/concord
+
+      - name: Fetch CA certificates bundle
+        run: |
+          bundle=FlClash/concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/${CA_BUNDLE}"
+          echo "${CA_BUNDLE_SHA256}  $bundle" | sha256sum -c -
+
+      - name: Build Concord desktop binary
+        working-directory: FlClash/concord
+        run: |
+          cargo build --release --locked -p concord-desktop
+          ls -lh target/release/concord
+          ldd target/release/concord
+
+      - name: Stage Concord binary artifact
+        run: |
+          mkdir -p dist
+          cp -f FlClash/concord/target/release/concord "dist/concord-linux-${{ matrix.arch }}"
+          chmod +x "dist/concord-linux-${{ matrix.arch }}"
+
+      - name: Upload Concord binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: concord-linux-${{ matrix.arch }}
+          path: dist/concord-linux-${{ matrix.arch }}
+          retention-days: 7
+
+  build-binaries-and-release:
+    name: Build Server Binaries & Publish Release
+    needs: [check-upstream, build-web, build-concord]
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled Flutter Web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: flclash-web-${{ needs.build-web.outputs.version }}-static-dist
+          path: server/cmd/flclash-web/web_dist
+
+      - name: Download Concord binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: concord-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Ensure Concord binaries are executable
+        run: chmod +x dist/concord-linux-*
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: server/go.sum
+
+      - name: Test & Build Go Server Binaries and Release Bundles
+        env:
+          VERSION: ${{ needs.build-web.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd server
+          go test -v -race ./...
+          mkdir -p ../dist
+          for ARCH in amd64 arm64; do
+            echo "Building FlClash-web for linux/${ARCH}..."
+            OUTPUT_BIN="../dist/FlClash-web-linux-${ARCH}"
+            VERSIONED_BIN="../dist/FlClash-web-${VERSION}-linux-${ARCH}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
+              go build -trimpath -ldflags "-w -s -X main.Version=${VERSION}" \
+              -o "${OUTPUT_BIN}" ./cmd/flclash-web
+            cp -f "${OUTPUT_BIN}" "${VERSIONED_BIN}"
+            chmod +x "${OUTPUT_BIN}" "${VERSIONED_BIN}"
+
+            BUNDLE_DIR="$(mktemp -d)"
+            cp -f "${OUTPUT_BIN}" "${BUNDLE_DIR}/FlClash-web"
+            cp -f "../dist/concord-linux-${ARCH}" "${BUNDLE_DIR}/concord"
+            chmod +x "${BUNDLE_DIR}/FlClash-web" "${BUNDLE_DIR}/concord"
+            tar -czf "../dist/FlClash-web-${VERSION}-linux-${ARCH}.tar.gz" -C "${BUNDLE_DIR}" .
+            rm -rf "${BUNDLE_DIR}"
+          done
+          cd ../dist
+          sha256sum FlClash-web-${VERSION}-* > "FlClash-web-${VERSION}-checksums.txt"
+
+      - name: Upload standalone binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flclash-web-${{ needs.build-web.outputs.version }}-linux
+          path: |
+            dist/FlClash-web*
+            dist/concord-linux-*
+          retention-days: 14
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v${{ steps.build.outputs.version }}"
-          name: "FlClash-web v${{ steps.build.outputs.version }}"
+          tag_name: "v${{ needs.build-web.outputs.version }}"
+          name: "FlClash-web v${{ needs.build-web.outputs.version }}"
           files: |
-            dist/FlClash-web-${{ steps.build.outputs.version }}-linux-amd64.tar.gz
-            dist/FlClash-web-${{ steps.build.outputs.version }}-linux-arm64.tar.gz
-            dist/FlClash-web-${{ steps.build.outputs.version }}-linux-amd64
-            dist/FlClash-web-${{ steps.build.outputs.version }}-linux-arm64
-            dist/FlClash-web-${{ steps.build.outputs.version }}-checksums.txt
+            dist/FlClash-web-${{ needs.build-web.outputs.version }}-linux-amd64.tar.gz
+            dist/FlClash-web-${{ needs.build-web.outputs.version }}-linux-arm64.tar.gz
+            dist/FlClash-web-${{ needs.build-web.outputs.version }}-linux-amd64
+            dist/FlClash-web-${{ needs.build-web.outputs.version }}-linux-arm64
+            dist/FlClash-web-${{ needs.build-web.outputs.version }}-checksums.txt
           generate_release_notes: true
 
   docker-publish:
     name: Build & Push Docker Image (GHCR & Docker Hub)
-    needs: [check-upstream, build-binaries-and-web]
+    needs: [check-upstream, build-web, build-binaries-and-release]
     if: needs.check-upstream.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -191,23 +341,28 @@ jobs:
       - name: Download prebuilt standalone binaries
         uses: actions/download-artifact@v4
         with:
-          name: flclash-web-${{ needs.build-binaries-and-web.outputs.version }}-linux
+          name: flclash-web-${{ needs.build-web.outputs.version }}-linux
           path: dist
 
       - name: Generate fast multi-arch runtime Dockerfile from prebuilt binaries
         run: |
           cat << 'EOF' > Dockerfile.ci
-          FROM alpine:3.20
+          FROM ubuntu:24.04
           ARG TARGETARCH
           LABEL org.opencontainers.image.title="FlClash-web" \
-                org.opencontainers.image.description="FlClash compiled to native Flutter Web with embedded Clash.Meta core"
-          RUN apk add --no-cache ca-certificates iproute2 iptables nftables tzdata && \
-              mkdir -p /data /usr/share/flclash
+                org.opencontainers.image.description="FlClash compiled to native Flutter Web with Concord core"
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              ca-certificates iproute2 iptables nftables tzdata \
+              && rm -rf /var/lib/apt/lists/* \
+              && mkdir -p /data /usr/share/flclash
           COPY dist/FlClash-web-linux-${TARGETARCH} /usr/local/bin/FlClash-web
-          RUN chmod +x /usr/local/bin/FlClash-web && \
+          COPY dist/concord-linux-${TARGETARCH} /usr/local/bin/concord
+          RUN chmod +x /usr/local/bin/FlClash-web /usr/local/bin/concord && \
               ln -sf /usr/local/bin/FlClash-web /usr/local/bin/FlClash
           ENV FLCLASH_WEB_LISTEN="0.0.0.0:80" \
-              FLCLASH_DATA_DIR="/data"
+              FLCLASH_DATA_DIR="/data" \
+              FLCLASH_CONCORD_BIN="/usr/local/bin/concord"
           VOLUME ["/data"]
           EXPOSE 80 9090 7890
           ENTRYPOINT ["/usr/local/bin/FlClash-web"]
@@ -254,7 +409,7 @@ jobs:
             ${{ steps.dockerhub.outputs.enabled == 'true' && format('docker.io/{0}/{1}', secrets.DOCKERHUB_USERNAME, env.IMAGE_NAME) || '' }}
           tags: |
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
-            type=raw,value=${{ needs.build-binaries-and-web.outputs.version }}
+            type=raw,value=${{ needs.build-web.outputs.version }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 

@@ -88,6 +88,7 @@ environment:
 dependencies:
   archive: any
   code_assets: ^1.2.1
+  crypto: any
   flutter:
     sdk: flutter
   flutter_rust_bridge: 2.13.0
@@ -313,12 +314,21 @@ def apply_patches():
         save_original(backups, sys_fonts_path)
         sys_fonts_path.write_text(WEB_SYSTEM_FONTS_DART, encoding="utf-8")
 
-    # 4. Patch serviceStartTime() in lib/providers/actions/setup.dart so reconnecting browsers resume server state
+    # 4. Patch restoreService() / serviceStartTime() in lib/providers/actions/setup.dart so reconnecting browsers resume server state
     setup_action_path = FLCLASH_DIR / "lib" / "providers" / "actions" / "setup.dart"
     if setup_action_path.exists():
         content = setup_action_path.read_text(encoding="utf-8")
-        target = "Future<DateTime?> serviceStartTime() async => service?.getRunTime();"
-        replacement = (
+        target_v096 = "Future<int?> restoreService(bool autoRun) => Future.value(autoRun ? 0 : null);"
+        replacement_v096 = (
+            "Future<int?> restoreService(bool autoRun) async {\n"
+            "    if (WebFileSystem.instance.isCoreListening && WebFileSystem.instance.coreStartTimeMs > 0) {\n"
+            "      return WebFileSystem.instance.coreStartTimeMs;\n"
+            "    }\n"
+            "    return autoRun ? 0 : null;\n"
+            "  }"
+        )
+        target_v095 = "Future<DateTime?> serviceStartTime() async => service?.getRunTime();"
+        replacement_v095 = (
             "Future<DateTime?> serviceStartTime() async {\n"
             "    if (WebFileSystem.instance.isCoreListening && WebFileSystem.instance.coreStartTimeMs > 0) {\n"
             "      return DateTime.fromMillisecondsSinceEpoch(WebFileSystem.instance.coreStartTimeMs);\n"
@@ -326,9 +336,12 @@ def apply_patches():
             "    return service?.getRunTime();\n"
             "  }"
         )
-        if target in content:
+        if target_v096 in content:
             save_original(backups, setup_action_path)
-            setup_action_path.write_text(content.replace(target, replacement, 1), encoding="utf-8")
+            setup_action_path.write_text(content.replace(target_v096, replacement_v096, 1), encoding="utf-8")
+        elif target_v095 in content:
+            save_original(backups, setup_action_path)
+            setup_action_path.write_text(content.replace(target_v095, replacement_v095, 1), encoding="utf-8")
 
     # 4b. Patch FileImage(File(path)) in lib/plugins/app.dart & app_icon.dart and pushClipRSuperellipse in lib/ui/liquid_glass.dart
     for plugin_rel in ("app.dart", "app_icon.dart"):
@@ -628,14 +641,14 @@ def apply_patches():
     prism_liquid_glass = FLCLASH_DIR / "plugins" / "prism_ui" / "lib" / "liquid_glass.dart"
     if prism_liquid_glass.exists():
         content = prism_liquid_glass.read_text(encoding="utf-8")
-        target_str = "builder.pushClipRSuperellipse(corners.toRSuperellipse(rect));"
-        if target_str in content:
+        modified = re.sub(
+            r"builder\.pushClipRSuperellipse\(([^,)]+)\);",
+            r"builder.pushClipRSuperellipse(\1, clipBehavior: ui.Clip.antiAlias);",
+            content,
+        )
+        if modified != content:
             save_original(backups, prism_liquid_glass)
-            content = content.replace(
-                target_str,
-                "builder.pushClipRSuperellipse(corners.toRSuperellipse(rect), clipBehavior: ui.Clip.antiAlias);",
-            )
-            prism_liquid_glass.write_text(content, encoding="utf-8")
+            prism_liquid_glass.write_text(modified, encoding="utf-8")
 
     # 4i. On Web, Database.readApart should reuse the open WASM connection instead of spawning a second NativeDatabase handle
     database_path = FLCLASH_DIR / "lib" / "database" / "database.dart"
@@ -746,8 +759,18 @@ def apply_patches():
             1,
         )
         modified = modified.replace(
+            "  required Int64List details,",
+            "  required List<int> details,",
+            1,
+        )
+        modified = modified.replace(
             "  final ids = Int64List(length);\n  final details = Int64List(length);\n  final samples = Int64List(length * _stride);",
             "  final ids = List<int>.filled(length, 0);\n  final details = List<int>.filled(length, 0);\n  final samples = List<int>.filled(length * _stride, 0);",
+            1,
+        )
+        modified = modified.replace(
+            "  final ids = Int64List(length);\n  final detailHashes = Int64List(length);\n  final samples = Int64List(length * _stride);",
+            "  final ids = List<int>.filled(length, 0);\n  final detailHashes = List<int>.filled(length, 0);\n  final samples = List<int>.filled(length * _stride, 0);",
             1,
         )
         modified = modified.replace("  Int64List samples,", "  List<int> samples,", 1)
@@ -793,6 +816,11 @@ def apply_patches():
             1,
         )
         modified = modified.replace(
+            "    Int64List details,",
+            "    List<int> details,",
+            1,
+        )
+        modified = modified.replace(
             "Int64List grown(Int64List from) => Int64List(capacity)..setAll(0, from);",
             "List<int> grown(List<int> from) => List<int>.filled(capacity, 0)..setAll(0, from);",
             1,
@@ -800,6 +828,158 @@ def apply_patches():
         if modified != content:
             save_original(backups, conn_log_path)
             conn_log_path.write_text(modified, encoding="utf-8")
+
+    app_provider_path = FLCLASH_DIR / "lib" / "providers" / "app.dart"
+    if app_provider_path.exists():
+        content = app_provider_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "  void poll(List<TrackerInfo> open, Int64List details, DateTime readAt) =>",
+            "  void poll(List<TrackerInfo> open, List<int> details, DateTime readAt) =>",
+            1,
+        )
+        if modified != content:
+            save_original(backups, app_provider_path)
+            app_provider_path.write_text(modified, encoding="utf-8")
+
+    conn_poller_path = FLCLASH_DIR / "lib" / "views" / "connection" / "connection_poller.dart"
+    if conn_poller_path.exists():
+        content = conn_poller_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "      : (trackers: const <TrackerInfo>[], details: Int64List(0));",
+            "      : (trackers: const <TrackerInfo>[], details: const <int>[]);",
+            1,
+        )
+        if modified != content:
+            save_original(backups, conn_poller_path)
+            conn_poller_path.write_text(modified, encoding="utf-8")
+
+    conn_book_path = FLCLASH_DIR / "lib" / "core" / "api" / "connection_book.dart"
+    if conn_book_path.exists():
+        content = conn_book_path.read_text(encoding="utf-8")
+        modified = content.replace(
+            "  ({List<TrackerInfo> trackers, Int64List details}) read() {\n"
+            "    final opens = _open.values.toList(growable: false);\n"
+            "    final details = Int64List(opens.length);",
+            "  ({List<TrackerInfo> trackers, List<int> details}) read() {\n"
+            "    final opens = _open.values.toList(growable: false);\n"
+            "    final details = List<int>.filled(opens.length, 0);",
+            1,
+        )
+        if modified != content:
+            save_original(backups, conn_book_path)
+            conn_book_path.write_text(modified, encoding="utf-8")
+
+    proxy_index_path = FLCLASH_DIR / "lib" / "common" / "proxy_index.dart"
+    if proxy_index_path.exists():
+        content = proxy_index_path.read_text(encoding="utf-8")
+        target_proxy_index = (
+            "  final clamped = delay.clamp(-0x80000000, 0x7fffffff);\n"
+            "  return (priority << 33) | ((clamped + 0x80000000) << 1) | (isGroup ? 0 : 1);\n"
+            "}"
+        )
+        replacement_proxy_index = (
+            "  final clamped = delay.clamp(-0x80000000, 0x7fffffff);\n"
+            "  return priority * 0x200000000 + (clamped + 0x80000000) * 2 + (isGroup ? 0 : 1);\n"
+            "}"
+        )
+        target_fast_sort = (
+            "  final keys = Int64List(n);\n"
+            "  var sorted = true;\n"
+            "  var prevRank = 0;\n"
+            "  for (var i = 0; i < n; i++) {\n"
+            "    final name = proxies[i].name;\n"
+            "    // Mirrors getRealSelectedProxyState: non-empty leaf names set group=true.\n"
+            "    final rank =\n"
+            "        groupRanks[name] ??\n"
+            "        _delaySortRank(currentDelayMap?[name] ?? 0, isGroup: name.isNotEmpty);\n"
+            "    keys[i] = (rank << _indexBits) | i;\n"
+            "    if (i > 0 && rank < prevRank) {\n"
+            "      sorted = false;\n"
+            "    }\n"
+            "    prevRank = rank;\n"
+            "  }\n"
+            "  if (sorted) {\n"
+            "    return proxies;\n"
+            "  }\n"
+            "  keys.sort();\n"
+            "  return EqualUnmodifiableListView<Proxy>(\n"
+            "    List<Proxy>.generate(\n"
+            "      n,\n"
+            "      (i) => proxies[keys[i] & _indexMask],\n"
+            "      growable: false,\n"
+            "    ),\n"
+            "  );"
+        )
+        replacement_fast_sort = (
+            "  final ranks = List<int>.filled(n, 0);\n"
+            "  var sorted = true;\n"
+            "  var prevRank = 0;\n"
+            "  for (var i = 0; i < n; i++) {\n"
+            "    final name = proxies[i].name;\n"
+            "    // Mirrors getRealSelectedProxyState: non-empty leaf names set group=true.\n"
+            "    final rank =\n"
+            "        groupRanks[name] ??\n"
+            "        _delaySortRank(currentDelayMap?[name] ?? 0, isGroup: name.isNotEmpty);\n"
+            "    ranks[i] = rank;\n"
+            "    if (i > 0 && rank < prevRank) {\n"
+            "      sorted = false;\n"
+            "    }\n"
+            "    prevRank = rank;\n"
+            "  }\n"
+            "  if (sorted) {\n"
+            "    return proxies;\n"
+            "  }\n"
+            "  final indices = List<int>.generate(n, (i) => i, growable: false);\n"
+            "  indices.sort((a, b) {\n"
+            "    final cmp = ranks[a].compareTo(ranks[b]);\n"
+            "    return cmp != 0 ? cmp : a.compareTo(b);\n"
+            "  });\n"
+            "  return EqualUnmodifiableListView<Proxy>(\n"
+            "    List<Proxy>.generate(\n"
+            "      n,\n"
+            "      (i) => proxies[indices[i]],\n"
+            "      growable: false,\n"
+            "    ),\n"
+            "  );"
+        )
+        modified = content
+        if target_proxy_index in modified:
+            modified = modified.replace(target_proxy_index, replacement_proxy_index, 1)
+        if target_fast_sort in modified:
+            modified = modified.replace(target_fast_sort, replacement_fast_sort, 1)
+        if modified != content:
+            save_original(backups, proxy_index_path)
+            proxy_index_path.write_text(modified, encoding="utf-8")
+
+    # 4l. Strip Windows-only FFI Struct `external` fields in lib/core/desktop/privilege.dart (disallowed by dart2js)
+    privilege_path = FLCLASH_DIR / "lib" / "core" / "desktop" / "privilege.dart"
+    if privilege_path.exists():
+        content = privilege_path.read_text(encoding="utf-8")
+        pattern_win_struct = re.compile(
+            r"final class _ShellExecuteInfoW extends Struct \{.*?^class Windows \{.*?^  /// The installer may be another administrator",
+            re.MULTILINE | re.DOTALL,
+        )
+        replacement_win_struct = (
+            "class Windows {\n"
+            "  static Windows? _instance;\n"
+            "  static const _stillActive = 259;\n\n"
+            "  Windows._internal();\n\n"
+            "  factory Windows() {\n"
+            "    _instance ??= Windows._internal();\n"
+            "    return _instance!;\n"
+            "  }\n\n"
+            "  Future<int?> runas(\n"
+            "    String command,\n"
+            "    String arguments, {\n"
+            "    bool showWindow = true,\n"
+            "    Duration? waitExit,\n"
+            "  }) async => null;\n\n"
+            "  /// The installer may be another administrator"
+        )
+        modified, count = pattern_win_struct.subn(replacement_win_struct, content, count=1)
+        if count > 0 and modified != content:
+            save_original(backups, privilege_path)
+            privilege_path.write_text(modified, encoding="utf-8")
 
     # 4k. Never lock out Flutter focus on Web via HiddenWindowFocusGuard / hidden desktop window state
     # (Fixes issue #3: silentLaunch=true or window.hide() leaves Window._shown == false permanently on Web)
@@ -921,7 +1101,6 @@ def revert_patches():
     # Clean up overlay / temporary directories
     for d in [
         FLCLASH_DIR / "lib" / "web_shim",
-        FLCLASH_DIR / "core" / "cmd" / "flclash-web",
         FLCLASH_DIR / "web",
     ]:
         if d.exists():
