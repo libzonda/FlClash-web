@@ -30,6 +30,27 @@
 
 [更多截图](screenshots/)
 
+> [!NOTE]
+> **镜像更新说明**
+> 本项目镜像版本号与上游 FlClash 保持一致（如 `0.9.6`、`latest`）。针对 Web 端的小修复或性能优化通常会**直接覆盖同版本号镜像**，只需重新 `docker pull` 拉取最新镜像即可生效。
+
+## 更新日志
+
+- **2026-12-16 (`v0.9.6`)**
+  - 同步升级至上游 FlClash `v0.9.6`，内核切换为全新的 Rust **Concord**（[`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)）。
+  - 修复更新订阅时 Web UI 主线程卡死数秒的问题：将异步文件读写改为非阻塞 `fetch` + 原始 `Uint8Array` 传输、文件复制改为服务端 `/api/fs/copy`，并对 SQLite 落盘增加事务合并与防抖异步上传（[#6](https://github.com/libzonda/FlClash-web/issues/6)，[`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)）。
+  - 小提示：新版默认主题色已调整为橙色，可在 **工具 -> 主题** 中自行修改。
+- **2026-12-11 (`v0.9.5`)**
+  - 修复 Docker 镜像硬编码 `CMD` 参数导致环境变量 `FLCLASH_WEB_LISTEN` / `FLCLASH_DATA_DIR` 不生效的问题（[#5](https://github.com/libzonda/FlClash-web/issues/5)，[`b4cdfb3`](https://github.com/libzonda/FlClash-web/commit/b4cdfb3)）。
+- **2026-12-09 (`v0.9.5`)**
+  - 修复 Web 端 `HiddenWindowFocusGuard` 导致所有文本输入框无法聚焦输入的问题（[#3](https://github.com/libzonda/FlClash-web/issues/3)，[`13acab4`](https://github.com/libzonda/FlClash-web/commit/13acab4)）。
+- **2026-11-25 (`v0.9.4`)**
+  - 修复 TUN / Fake-IP 模式下内网 IP 展示优先级及配置变更后未及时刷新的问题（[`5707228`](https://github.com/libzonda/FlClash-web/commit/5707228)）。
+- **2026-11-22 (`v0.9.4`)**
+  - 修复 `v0.9.4` Web 端因 `flutter_rust_bridge` 原生调用导致启动失败的问题（[#2](https://github.com/libzonda/FlClash-web/issues/2)，[`d98f25a`](https://github.com/libzonda/FlClash-web/commit/d98f25a)）。
+
+---
+
 ## 1 项目介绍
 
 [FlClash](https://github.com/chen08209/FlClash) 是一款出色的跨平台代理客户端，但在 Linux 服务器、NAS 或软路由等无图形界面环境下难以远程使用。**本项目通过原生 Flutter Web 编译**（**非 VNC / 远程桌面方案**），将完整的 UI 界面直接内嵌至 Go (Clash.Meta) 核心中，实现**单个可执行文件 / 单个 Docker 容器**开箱即用。具备资源占用低、交互零延迟、浏览器关闭不影响后台代理运行、数据服务端持久化等优点，且代码零侵入；配置了 GitHub Actions 每 6 小时自动检测上游 Releases 更新并全自动完成跨平台编译与 Docker 镜像发布。

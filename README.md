@@ -30,6 +30,27 @@
 
 [More Screenshots](screenshots/)
 
+> [!NOTE]
+> **Image Tag & Update Notes**
+> Image tags follow upstream FlClash releases (e.g. `0.9.6`, `latest`). Web-side bug fixes and performance updates may rebuild and overwrite the same version tag—simply `docker pull` the tag again to update.
+
+## Changelog
+
+- **2026-12-16 (`v0.9.6`)**
+  - Synced with upstream FlClash `v0.9.6`, migrating from the legacy Clash.Meta core to the new Rust **Concord** core ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
+  - Fixed Web UI freezing for several seconds during subscription updates by replacing synchronous XHR (`syncBinaryWrite` / `syncJsonRequest`) with non-blocking `fetch` + raw `Uint8Array`, server-side `/api/fs/copy`, and debounced SQLite persistence ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).
+  - Tip: The default theme color has changed to orange in `v0.9.6`; you can customize it under **Tools** -> **Theme**.
+- **2026-12-11 (`v0.9.5`)**
+  - Fixed `FLCLASH_WEB_LISTEN` and `FLCLASH_DATA_DIR` Docker environment variables being overridden by hardcoded `CMD` flags ([#5](https://github.com/libzonda/FlClash-web/issues/5), [`b4cdfb3`](https://github.com/libzonda/FlClash-web/commit/b4cdfb3)).
+- **2026-12-09 (`v0.9.5`)**
+  - Fixed Web UI text inputs losing focus / becoming uneditable caused by `HiddenWindowFocusGuard` ([#3](https://github.com/libzonda/FlClash-web/issues/3), [`13acab4`](https://github.com/libzonda/FlClash-web/commit/13acab4)).
+- **2026-11-25 (`v0.9.4`)**
+  - Fixed TUN / Fake-IP intranet IP display priority and refreshed network interfaces on config changes ([`5707228`](https://github.com/libzonda/FlClash-web/commit/5707228)).
+- **2026-11-22 (`v0.9.4`)**
+  - Fixed `v0.9.4` startup failure caused by `flutter_rust_bridge` native calls on Web ([#2](https://github.com/libzonda/FlClash-web/issues/2), [`d98f25a`](https://github.com/libzonda/FlClash-web/commit/d98f25a)).
+
+---
+
 ## 1 Introduction
 
 [FlClash](https://github.com/chen08209/FlClash) is an excellent multi-platform proxy client, but it cannot be easily operated on headless environments such as Linux servers, NAS devices, or soft routers. **FlClash-web compiles the full Flutter UI natively into Flutter Web** (**without VNC or virtual desktop overhead**) and embeds it directly into the Go (Clash.Meta) core binary, delivering a standalone **single executable binary / single Docker container**. It offers minimal resource footprint, zero interaction lag, persistent background proxy execution when closing the browser, and server-side data persistence with zero code intrusion. GitHub Actions automatically monitors upstream releases every 6 hours and triggers cross-platform multi-arch builds and Docker publishing.
