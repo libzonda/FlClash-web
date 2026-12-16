@@ -136,10 +136,17 @@ class FileStat {
     required this.size,
   });
 
-  static Future<FileStat> stat(String path) async => statSync(path);
+  static Future<FileStat> stat(String path) async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    return _fromNode(node);
+  }
 
   static FileStat statSync(String path) {
     final node = WebFileSystem.instance.stat(path);
+    return _fromNode(node);
+  }
+
+  static FileStat _fromNode(VfsNode? node) {
     if (node == null) {
       final epoch = DateTime.fromMillisecondsSinceEpoch(0);
       return FileStat._(
@@ -212,22 +219,26 @@ abstract class FileSystemEntity {
   Future<String> resolveSymbolicLinks() async => resolveSymbolicLinksSync();
   String resolveSymbolicLinksSync() => WebFileSystem.instance.normalize(path);
 
-  Future<FileStat> stat() async => statSync();
+  Future<FileStat> stat() => FileStat.stat(path);
   FileStat statSync() => FileStat.statSync(path);
 
-  Future<FileSystemEntity> delete({bool recursive = false}) async =>
-      deleteSync(recursive: recursive);
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    await WebFileSystem.instance.deleteAsync(path, recursive: recursive);
+    return this;
+  }
 
   FileSystemEntity deleteSync({bool recursive = false}) {
     WebFileSystem.instance.delete(path, recursive: recursive);
     return this;
   }
 
-  static Future<bool> isDirectory(String path) async => isDirectorySync(path);
+  static Future<bool> isDirectory(String path) =>
+      WebFileSystem.instance.isDirectoryAsync(path);
   static bool isDirectorySync(String path) =>
       WebFileSystem.instance.isDirectory(path);
 
-  static Future<bool> isFile(String path) async => isFileSync(path);
+  static Future<bool> isFile(String path) =>
+      WebFileSystem.instance.isFileAsync(path);
   static bool isFileSync(String path) => WebFileSystem.instance.isFile(path);
 
   static Future<bool> isLink(String path) async => false;
@@ -236,7 +247,7 @@ abstract class FileSystemEntity {
   static Future<FileSystemEntityType> type(
     String path, {
     bool followLinks = true,
-  }) async => typeSync(path, followLinks: followLinks);
+  }) async => (await FileStat.stat(path)).type;
 
   static FileSystemEntityType typeSync(
     String path, {
@@ -256,13 +267,17 @@ class File extends FileSystemEntity {
   File get absolute => File(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() async => existsSync();
+  Future<bool> exists() => WebFileSystem.instance.isFileAsync(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isFile(path);
 
-  Future<File> create({bool recursive = false, bool exclusive = false}) async =>
-      createSync(recursive: recursive, exclusive: exclusive);
+  Future<File> create({bool recursive = false, bool exclusive = false}) async {
+    if (!await exists()) {
+      await WebFileSystem.instance.writeBytesAsync(path, Uint8List(0));
+    }
+    return this;
+  }
 
   File createSync({bool recursive = false, bool exclusive = false}) {
     if (!existsSync()) {
@@ -272,7 +287,10 @@ class File extends FileSystemEntity {
   }
 
   @override
-  Future<File> rename(String newPath) async => renameSync(newPath);
+  Future<File> rename(String newPath) async {
+    await WebFileSystem.instance.renameAsync(path, newPath);
+    return File(newPath);
+  }
 
   @override
   File renameSync(String newPath) {
@@ -280,14 +298,27 @@ class File extends FileSystemEntity {
     return File(newPath);
   }
 
-  Future<File> copy(String newPath) async => copySync(newPath);
+  Future<File> copy(String newPath) async {
+    await WebFileSystem.instance.copyAsync(path, newPath);
+    return File(newPath);
+  }
 
   File copySync(String newPath) {
     WebFileSystem.instance.copy(path, newPath);
     return File(newPath);
   }
 
-  Future<int> length() async => lengthSync();
+  Future<int> length() async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    if (node == null || node.isDir) {
+      throw PathNotFoundException(
+        path,
+        const OSError('No such file', 2),
+        'Cannot get length',
+      );
+    }
+    return node.size;
+  }
 
   int lengthSync() {
     final node = WebFileSystem.instance.stat(path);
@@ -301,7 +332,13 @@ class File extends FileSystemEntity {
     return node.size;
   }
 
-  Future<DateTime> lastModified() async => lastModifiedSync();
+  Future<DateTime> lastModified() async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    if (node == null) {
+      return DateTime.now();
+    }
+    return DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
+  }
 
   DateTime lastModifiedSync() {
     final node = WebFileSystem.instance.stat(path);
@@ -311,8 +348,12 @@ class File extends FileSystemEntity {
     return DateTime.fromMillisecondsSinceEpoch(node.mtimeMs);
   }
 
-  Future<dynamic> setLastModified(DateTime time) async =>
-      setLastModifiedSync(time);
+  Future<dynamic> setLastModified(DateTime time) async {
+    final node = await WebFileSystem.instance.statAsync(path);
+    if (node != null) {
+      node.mtimeMs = time.millisecondsSinceEpoch;
+    }
+  }
 
   void setLastModifiedSync(DateTime time) {
     final node = WebFileSystem.instance.stat(path);
@@ -321,7 +362,13 @@ class File extends FileSystemEntity {
     }
   }
 
-  Future<Uint8List> readAsBytes() async => readAsBytesSync();
+  Future<Uint8List> readAsBytes() async {
+    try {
+      return await WebFileSystem.instance.readBytesAsync(path);
+    } catch (e) {
+      throw PathNotFoundException(path, OSError(e.toString(), 2));
+    }
+  }
 
   Uint8List readAsBytesSync() {
     try {
@@ -331,16 +378,20 @@ class File extends FileSystemEntity {
     }
   }
 
-  Future<String> readAsString({Encoding encoding = utf8}) async =>
-      readAsStringSync(encoding: encoding);
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    final bytes = await readAsBytes();
+    return encoding.decode(bytes);
+  }
 
   String readAsStringSync({Encoding encoding = utf8}) {
     final bytes = readAsBytesSync();
     return encoding.decode(bytes);
   }
 
-  Future<List<String>> readAsLines({Encoding encoding = utf8}) async =>
-      readAsLinesSync(encoding: encoding);
+  Future<List<String>> readAsLines({Encoding encoding = utf8}) async {
+    final content = await readAsString(encoding: encoding);
+    return const LineSplitter().convert(content);
+  }
 
   List<String> readAsLinesSync({Encoding encoding = utf8}) {
     final content = readAsStringSync(encoding: encoding);
@@ -352,7 +403,11 @@ class File extends FileSystemEntity {
     FileMode mode = FileMode.write,
     bool flush = false,
   }) async {
-    writeAsBytesSync(bytes, mode: mode, flush: flush);
+    await WebFileSystem.instance.writeBytesAsync(
+      path,
+      bytes,
+      append: mode.isAppend,
+    );
     return this;
   }
 
@@ -370,8 +425,8 @@ class File extends FileSystemEntity {
     Encoding encoding = utf8,
     bool flush = false,
   }) async {
-    writeAsStringSync(contents, mode: mode, encoding: encoding, flush: flush);
-    return this;
+    final bytes = encoding.encode(contents);
+    return writeAsBytes(bytes, mode: mode, flush: flush);
   }
 
   void writeAsStringSync(
@@ -385,7 +440,7 @@ class File extends FileSystemEntity {
   }
 
   Stream<List<int>> openRead([int? start, int? end]) async* {
-    final bytes = readAsBytesSync();
+    final bytes = await readAsBytes();
     final s = start ?? 0;
     final e = (end != null && end < bytes.length) ? end : bytes.length;
     if (s < e && s < bytes.length) {
@@ -431,21 +486,28 @@ class Directory extends FileSystemEntity {
   Directory get absolute => Directory(WebFileSystem.instance.normalize(path));
 
   @override
-  Future<bool> exists() async => existsSync();
+  Future<bool> exists() => WebFileSystem.instance.isDirectoryAsync(path);
 
   @override
   bool existsSync() => WebFileSystem.instance.isDirectory(path);
 
-  Future<Directory> create({bool recursive = false}) async =>
-      createSync(recursive: recursive);
+  Future<Directory> create({bool recursive = false}) async {
+    await WebFileSystem.instance.mkdirAsync(path, recursive: recursive);
+    return this;
+  }
 
   Directory createSync({bool recursive = false}) {
     WebFileSystem.instance.mkdir(path, recursive: recursive);
     return this;
   }
 
-  Future<Directory> createTemp([String? prefix]) async =>
-      createTempSync(prefix);
+  Future<Directory> createTemp([String? prefix]) async {
+    final name =
+        '${prefix ?? 'tmp_'}${DateTime.now().microsecondsSinceEpoch}';
+    final dir = Directory(p.posix.join(path, name));
+    await dir.create(recursive: true);
+    return dir;
+  }
 
   Directory createTempSync([String? prefix]) {
     final name =
@@ -456,7 +518,10 @@ class Directory extends FileSystemEntity {
   }
 
   @override
-  Future<Directory> rename(String newPath) async => renameSync(newPath);
+  Future<Directory> rename(String newPath) async {
+    await WebFileSystem.instance.renameAsync(path, newPath);
+    return Directory(newPath);
+  }
 
   @override
   Directory renameSync(String newPath) {
@@ -598,14 +663,19 @@ class _WebRandomAccessFile implements RandomAccessFile {
   String get path => _file.path;
 
   @override
-  Future<void> close() async => closeSync();
+  Future<void> close() async {
+    await flush();
+  }
 
   @override
   void closeSync() => flushSync();
 
   @override
   Future<RandomAccessFile> flush() async {
-    flushSync();
+    if (_dirty) {
+      await _file.writeAsBytes(Uint8List.fromList(_buffer));
+      _dirty = false;
+    }
     return this;
   }
 
@@ -874,7 +944,7 @@ class _WebFileIOSink extends _MemoryIOSink {
   Future<dynamic> flush() async {
     final bytes = _builder.takeBytes();
     if (bytes.isNotEmpty) {
-      _file.writeAsBytesSync(bytes, mode: _mode);
+      await _file.writeAsBytes(bytes, mode: _mode);
     }
   }
 
@@ -1215,7 +1285,7 @@ class NetworkInterface {
     bool includeLinkLocal = false,
     InternetAddressType type = InternetAddressType.any,
   }) async {
-    WebFileSystem.instance.refreshNetworkInterfaces();
+    await WebFileSystem.instance.refreshNetworkInterfacesAsync();
     final serverIfaces = WebFileSystem.instance.networkInterfaces;
     final result = <NetworkInterface>[];
     var idx = 1;

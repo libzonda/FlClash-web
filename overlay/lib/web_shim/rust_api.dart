@@ -479,11 +479,12 @@ Future<bool> stopSystemProxy() async => true;
 bool _networkBridgeHooked = false;
 String? _lastNetworkSignature;
 
-void _emitCurrentNetworkState({bool force = false}) {
+Future<void> _emitCurrentNetworkState({bool force = false}) async {
   if (_networkStateController.isClosed) return;
   try {
-    WebFileSystem.instance.refreshNetworkInterfaces();
+    await WebFileSystem.instance.refreshNetworkInterfacesAsync();
   } catch (_) {}
+  if (_networkStateController.isClosed) return;
   final signature = WebFileSystem.instance.primaryInterfaceSignature;
   if (!force && signature == _lastNetworkSignature) {
     return;
@@ -497,7 +498,7 @@ void _ensureNetworkBridgeHooked() {
   if (_networkBridgeHooked) return;
   _networkBridgeHooked = true;
   WebCoreBridge.instance.addNetworkChangeListener(() {
-    _emitCurrentNetworkState();
+    unawaited(_emitCurrentNetworkState());
   });
 }
 
@@ -506,7 +507,7 @@ final StreamController<NetworkState> _networkStateController =
   onListen: () {
     _ensureNetworkBridgeHooked();
     Future.microtask(() {
-      _emitCurrentNetworkState(force: true);
+      unawaited(_emitCurrentNetworkState(force: true));
     });
   },
 );
@@ -515,7 +516,7 @@ Stream<NetworkState> networkChanges() {
   _ensureNetworkBridgeHooked();
   if (_networkStateController.hasListener) {
     Future.microtask(() {
-      _emitCurrentNetworkState(force: true);
+      unawaited(_emitCurrentNetworkState(force: true));
     });
   }
   return _networkStateController.stream;

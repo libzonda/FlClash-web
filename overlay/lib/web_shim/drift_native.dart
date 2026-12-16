@@ -7,12 +7,25 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/wasm.dart';
 
 import 'dart_io.dart';
+import 'js_bridge.dart';
 import 'vfs.dart';
 
 WasmSqlite3? _cachedSqlite3;
 final InMemoryFileSystem _sharedSqliteVfs = InMemoryFileSystem();
 final Set<String> _seededSqlitePaths = {};
+final Set<_VfsSyncInterceptor> _activeInterceptors = {};
 bool _vfsRegistered = false;
+bool _unloadHookRegistered = false;
+
+void _ensureUnloadHook() {
+  if (_unloadHookRegistered) return;
+  _unloadHookRegistered = true;
+  JsBridge.registerBeforeUnload(() {
+    for (final interceptor in List<_VfsSyncInterceptor>.of(_activeInterceptors)) {
+      interceptor.flushSyncIfDirty();
+    }
+  });
+}
 
 Future<WasmSqlite3> _getSqlite3() async {
   if (_cachedSqlite3 != null) return _cachedSqlite3!;
@@ -61,7 +74,7 @@ Uint8List? _readFileFromSqliteVfs(String normPath) {
   }
 }
 
-void _flushSqliteFileToWebFs(String rawPath) {
+void _flushSqliteFileSync(String rawPath) {
   final normPath = WebFileSystem.instance.normalize(rawPath);
   final bytes = _readFileFromSqliteVfs(normPath);
   if (bytes != null && bytes.isNotEmpty) {
@@ -69,19 +82,105 @@ void _flushSqliteFileToWebFs(String rawPath) {
   }
 }
 
+Future<void> _flushSqliteFileAsync(String rawPath) async {
+  final normPath = WebFileSystem.instance.normalize(rawPath);
+  final bytes = _readFileFromSqliteVfs(normPath);
+  if (bytes != null && bytes.isNotEmpty) {
+    await WebFileSystem.instance.writeBytesAsync(normPath, bytes);
+  }
+}
+
 class _VfsSyncInterceptor extends QueryInterceptor {
+  static const _debounceDelay = Duration(milliseconds: 250);
+  static const _maxWaitDelay = Duration(milliseconds: 1000);
+
   final String dbPath;
+  Timer? _debounceTimer;
+  Timer? _maxWaitTimer;
+  bool _dirty = false;
+  bool _flushing = false;
 
-  _VfsSyncInterceptor(this.dbPath);
+  _VfsSyncInterceptor(this.dbPath) {
+    _activeInterceptors.add(this);
+    _ensureUnloadHook();
+  }
 
-  void _syncDb() {
-    _flushSqliteFileToWebFs(dbPath);
+  void _scheduleFlush() {
+    _dirty = true;
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(_debounceDelay, _triggerFlush);
+    _maxWaitTimer ??= Timer(_maxWaitDelay, _triggerFlush);
+  }
+
+  void _triggerFlush() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _maxWaitTimer?.cancel();
+    _maxWaitTimer = null;
+    if (!_dirty || _flushing) return;
+    unawaited(_pumpFlush());
+  }
+
+  Future<void> _pumpFlush() async {
+    if (_flushing) return;
+    _flushing = true;
+    try {
+      while (_dirty) {
+        _dirty = false;
+        await _flushSqliteFileAsync(dbPath);
+      }
+    } catch (_) {
+      // Keep running even if a background persist fails transiently.
+    } finally {
+      _flushing = false;
+    }
+  }
+
+  void flushSyncIfDirty() {
+    if (!_dirty && _debounceTimer == null) return;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _maxWaitTimer?.cancel();
+    _maxWaitTimer = null;
+    _dirty = false;
+    try {
+      _flushSqliteFileSync(dbPath);
+    } catch (_) {}
+  }
+
+  bool _isReadOnlyCustomStatement(String statement) {
+    final upper = statement.trim().toUpperCase();
+    if (upper.startsWith('SELECT ') ||
+        upper.startsWith('EXPLAIN ') ||
+        upper.startsWith('BEGIN') ||
+        upper.startsWith('ROLLBACK') ||
+        upper.startsWith('SAVEPOINT') ||
+        upper.startsWith('RELEASE')) {
+      return true;
+    }
+    if (upper.startsWith('PRAGMA ') && !upper.contains('=')) {
+      return true;
+    }
+    return false;
   }
 
   @override
   Future<void> commitTransaction(TransactionExecutor inner) async {
     await super.commitTransaction(inner);
-    _syncDb();
+    _scheduleFlush();
+  }
+
+  @override
+  Future<void> close(QueryExecutor inner) async {
+    await super.close(inner);
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _maxWaitTimer?.cancel();
+    _maxWaitTimer = null;
+    if (_dirty) {
+      await _pumpFlush();
+    }
+    _activeInterceptors.remove(this);
   }
 
   @override
@@ -90,7 +189,9 @@ class _VfsSyncInterceptor extends QueryInterceptor {
     BatchedStatements statements,
   ) async {
     await super.runBatched(executor, statements);
-    _syncDb();
+    if (executor is! TransactionExecutor) {
+      _scheduleFlush();
+    }
   }
 
   @override
@@ -100,7 +201,9 @@ class _VfsSyncInterceptor extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final res = await super.runInsert(executor, statement, args);
-    _syncDb();
+    if (executor is! TransactionExecutor) {
+      _scheduleFlush();
+    }
     return res;
   }
 
@@ -111,7 +214,9 @@ class _VfsSyncInterceptor extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final res = await super.runUpdate(executor, statement, args);
-    _syncDb();
+    if (executor is! TransactionExecutor) {
+      _scheduleFlush();
+    }
     return res;
   }
 
@@ -122,7 +227,9 @@ class _VfsSyncInterceptor extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final res = await super.runDelete(executor, statement, args);
-    _syncDb();
+    if (executor is! TransactionExecutor) {
+      _scheduleFlush();
+    }
     return res;
   }
 
@@ -137,11 +244,14 @@ class _VfsSyncInterceptor extends QueryInterceptor {
       final targetRaw = args.first?.toString() ?? '';
       final targetNorm = WebFileSystem.instance.normalize(targetRaw);
       await super.runCustom(executor, 'VACUUM INTO ?', [targetNorm]);
-      _flushSqliteFileToWebFs(targetNorm);
+      await _flushSqliteFileAsync(targetNorm);
       return;
     }
     await super.runCustom(executor, statement, args);
-    _syncDb();
+    if (executor is! TransactionExecutor &&
+        !_isReadOnlyCustomStatement(statement)) {
+      _scheduleFlush();
+    }
   }
 }
 
@@ -180,9 +290,11 @@ class NativeDatabase extends LazyDatabase {
     final sqlite3 = await _getSqlite3();
     if (!_seededSqlitePaths.contains(normPath)) {
       _seededSqlitePaths.add(normPath);
-      if (WebFileSystem.instance.isFile(normPath)) {
+      if (await WebFileSystem.instance.isFileAsync(normPath)) {
         try {
-          final existingBytes = WebFileSystem.instance.readBytes(normPath);
+          final existingBytes = await WebFileSystem.instance.readBytesAsync(
+            normPath,
+          );
           if (existingBytes.isNotEmpty) {
             _writeFileToSqliteVfs(normPath, existingBytes);
           }
@@ -230,4 +342,3 @@ QueryExecutor driftDatabase({
     return NativeDatabase.createInBackground(dbFile);
   });
 }
-

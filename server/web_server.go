@@ -505,9 +505,17 @@ func (s *WebServer) handleFsWrite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if err := os.WriteFile(realPath, body, 0o644); err != nil {
+		tmpPath := fmt.Sprintf("%s.%d.tmp", realPath, time.Now().UnixNano())
+		if err := os.WriteFile(tmpPath, body, 0o644); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if err := os.Rename(tmpPath, realPath); err != nil {
+			_ = os.Remove(tmpPath)
+			if writeErr := os.WriteFile(realPath, body, 0o644); writeErr != nil {
+				http.Error(w, writeErr.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 	info, _ := os.Stat(realPath)
