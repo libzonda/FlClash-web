@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>English</b> | <a href="README_zh-CN.md">简体中文</a>
+  <b>English</b> | <a href="README_fr.md">Français</a> | <a href="README_es.md">Español</a> | <a href="README_ru.md">Русский</a> | <a href="README_ar.md">العربية</a> | <a href="README_zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -31,8 +31,16 @@
 [More Screenshots](screenshots/)
 
 > [!NOTE]
-> **Image Tag & Update Notes**
-> Image tags follow upstream FlClash releases (e.g. `0.9.6`, `latest`). Web-side bug fixes and performance updates may rebuild and overwrite the same version tag—simply `docker pull` the tag again to update.
+> **Image Tag & Build Notes**
+> This repository is hosted on GitHub Actions for automated builds following upstream FlClash releases (e.g. `0.9.6`, `latest`). It only addresses packaging, Web compatibility, and performance issues, **without adding or modifying any features**. Minor fixes may directly rebuild and overwrite the same version tag—simply `docker pull` the tag again to update.
+
+> [!WARNING]
+> **免责声明与合规提醒（使用前必读）**
+>
+> 1. **非官方衍生项目**：本项目仅对上游开源项目 [FlClash](https://github.com/chen08209/FlClash) 已支持的功能提供 Flutter Web 打包适配与容器化封装，**未增加或修改任何原始功能**，与原项目及作者无隶属、合作或背书关系；基于本项目打包或分发所产生的问题与原作者无关。
+> 2. **不提供任何代理服务**：本项目仅为本地网络代理客户端工具，**不提供、不出售、不推荐**任何代理服务器、节点、订阅、机场或网络接入服务，亦不与任何此类服务提供者存在合作、代理或担保关系。
+> 3. **合法合规与自担风险**：请严格遵守你所在国家或地区的法律法规。本项目仅限合法合规的学习、研究与网络调试用途，因使用本项目或导入第三方订阅/配置所产生的全部后果与法律责任，均由使用者自行承担。
+> 4. **首次使用须同意声明**：本项目遵循上游项目原有的免责声明机制，首次启动时需完整阅读并复述确认内置免责声明后方可启动核心。继续下载、部署或使用本项目，即表示你已阅读并理解完整的[免责声明](DISCLAIMER.md)。
 
 ## Changelog
 
