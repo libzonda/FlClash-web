@@ -116,6 +116,8 @@ docker compose up -d
 To ensure the proxy core starts automatically after container launch or server reboot without requiring manual activation via the Web UI:
 - Open the Web UI, navigate to **Tools** -> **General** -> **Startup & Background** -> enable **Auto Run**.
 
+Once Auto Run has been enabled (and the in-app disclaimer accepted) the setting is persisted in `shared_preferences.json`, and the server starts the core on its own at every launch using the last applied configuration (`config.yaml`). No browser tab has to stay open after that.
+
 ### 3.2 Bypass Router Mode (Macvlan Dedicated IP)
 Using Docker Macvlan to assign a dedicated LAN IP to FlClash-web avoids host port conflicts (such as port 53 occupied by systemd-resolved) and seamlessly routes traffic for LAN devices.
 
