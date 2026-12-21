@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -63,6 +64,7 @@ type subOwner struct {
 
 type bridgeClient struct {
 	sink      ClientSink
+	internal  bool
 	reqMap    map[int64]int64 // client origID -> upstreamID (in-flight)
 	subReqMap map[int64]int64 // client origID -> upstreamID (open subscription)
 	subs      map[int64]int64 // subID -> upstreamReqID
@@ -83,10 +85,13 @@ type ConcordBridge struct {
 	readyCh  chan struct{}
 	startErr error
 
-	nextUpstreamID atomic.Int64
-	clients        map[*bridgeClient]struct{}
-	pending        map[int64]pendingCall
-	subs           map[int64]subOwner
+	nextUpstreamID  atomic.Int64
+	clients         map[*bridgeClient]struct{}
+	externalClients int
+	autoStartGen    uint64
+	autoStartCancel context.CancelFunc
+	pending         map[int64]pendingCall
+	subs            map[int64]subOwner
 
 	running          atomic.Bool
 	startTimeMs      atomic.Int64
@@ -363,11 +368,17 @@ func (b *ConcordBridge) Close() {
 	for c := range b.clients {
 		clients = append(clients, c)
 	}
+	cancel := b.autoStartCancel
+	b.autoStartCancel = nil
+	b.externalClients = 0
 	b.clients = make(map[*bridgeClient]struct{})
 	b.pending = make(map[int64]pendingCall)
 	b.subs = make(map[int64]subOwner)
 	b.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	for _, c := range clients {
 		_ = c.sink.Close()
 	}
@@ -398,13 +409,61 @@ func (b *ConcordBridge) RegisterClient(sink ClientSink) *bridgeClient {
 	}
 	b.mu.Lock()
 	b.clients[c] = struct{}{}
+	b.externalClients++
+	cancel := b.autoStartCancel
+	b.autoStartCancel = nil
+	b.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return c
+}
+
+func (b *ConcordBridge) registerInternalClient(sink ClientSink) *bridgeClient {
+	c := &bridgeClient{
+		sink:      sink,
+		internal:  true,
+		reqMap:    make(map[int64]int64),
+		subReqMap: make(map[int64]int64),
+		subs:      make(map[int64]int64),
+	}
+	b.mu.Lock()
+	b.clients[c] = struct{}{}
 	b.mu.Unlock()
 	return c
 }
 
+func (b *ConcordBridge) beginAutoStart() (context.Context, func(), bool) {
+	b.mu.Lock()
+	if b.closed || b.externalClients > 0 || b.running.Load() || b.autoStartCancel != nil {
+		b.mu.Unlock()
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.autoStartGen++
+	gen := b.autoStartGen
+	b.autoStartCancel = cancel
+	b.mu.Unlock()
+
+	finish := func() {
+		cancel()
+		b.mu.Lock()
+		if b.autoStartGen == gen {
+			b.autoStartCancel = nil
+		}
+		b.mu.Unlock()
+	}
+	return ctx, finish, true
+}
+
 func (b *ConcordBridge) UnregisterClient(c *bridgeClient) {
 	b.mu.Lock()
-	delete(b.clients, c)
+	if _, exists := b.clients[c]; exists {
+		delete(b.clients, c)
+		if !c.internal && b.externalClients > 0 {
+			b.externalClients--
+		}
+	}
 
 	var toCancel []int64
 	for subID, upstreamReqID := range c.subs {

@@ -78,6 +78,7 @@ func NewWebServer(opts WebServerOptions) (*WebServer, error) {
 		mux:     http.NewServeMux(),
 	}
 	s.registerRoutes()
+	s.maybeAutoStart()
 	return s, nil
 }
 
