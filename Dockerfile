@@ -5,7 +5,7 @@
 # ==============================================================================
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS web-builder
 
-ARG FLUTTER_VERSION=3.50.2
+ARG FLUTTER_VERSION=3.50.3
 ARG SQLITE3_WASM_VERSION=3.7.0
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -40,7 +40,7 @@ RUN python3 /workspace/scripts/prepare_web.py --apply \
     && cd /workspace/FlClash \
     && VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml | head -n 1)" \
     && flutter pub get \
-    && flutter build web --release --no-tree-shake-icons --dart-define=APP_ENV=stable --build-name="${VER:-0.9.6}"
+    && flutter build web --release --no-tree-shake-icons --dart-define=APP_ENV=stable --build-name="${VER:-0.9.7}"
 
 # ==============================================================================
 # Stage 2: Build Concord Rust Desktop Core (native for $TARGETPLATFORM)
@@ -91,7 +91,7 @@ COPY --from=web-builder /workspace/FlClash/build/web/ ./cmd/flclash-web/web_dist
 
 RUN VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' /workspace/FlClash/pubspec.yaml | head -n 1)" && \
     CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-w -s -X main.Version=${VER:-0.9.6}" \
+    go build -trimpath -ldflags "-w -s -X main.Version=${VER:-0.9.7}" \
     -o /out/FlClash-web ./cmd/flclash-web
 
 # ==============================================================================

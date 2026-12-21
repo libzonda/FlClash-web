@@ -430,6 +430,9 @@ Future<bool> registerUrlScheme({
 
 int? readLocalMachineDword({required String key, required String value}) => null;
 
+String? readLocalMachineString({required String key, required String value}) =>
+    null;
+
 // Proxy
 class ProxyCommand {
   final String program;
@@ -525,11 +528,12 @@ Stream<NetworkState> networkChanges() {
 class NetworkState {
   final bool wifi;
   final bool vpn;
+  final String? uplink;
 
-  const NetworkState({required this.wifi, required this.vpn});
+  const NetworkState({required this.wifi, required this.vpn, this.uplink});
 
   @override
-  int get hashCode => wifi.hashCode ^ vpn.hashCode;
+  int get hashCode => wifi.hashCode ^ vpn.hashCode ^ uplink.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -537,7 +541,8 @@ class NetworkState {
       other is NetworkState &&
           runtimeType == other.runtimeType &&
           wifi == other.wifi &&
-          vpn == other.vpn;
+          vpn == other.vpn &&
+          uplink == other.uplink;
 }
 
 // Wi-Fi

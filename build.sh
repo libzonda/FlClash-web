@@ -46,7 +46,7 @@ if [ -e "${FLCLASH_DIR}/.git" ]; then
 fi
 
 RAW_VERSION="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' "${FLCLASH_DIR}/pubspec.yaml" | head -n 1)"
-VERSION="${RAW_VERSION:-0.9.6}"
+VERSION="${RAW_VERSION:-0.9.7}"
 echo "      FlClash version: ${VERSION}"
 
 mkdir -p "${DIST_DIR}"

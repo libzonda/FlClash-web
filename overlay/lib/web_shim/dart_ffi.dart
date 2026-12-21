@@ -9,6 +9,10 @@ abstract base class Opaque extends NativeType {
   const Opaque();
 }
 
+final class Dart_CObject extends Opaque {
+  const Dart_CObject();
+}
+
 final class Void extends NativeType {
   const Void();
 }
@@ -232,6 +236,8 @@ extension StructPointer<T extends Struct> on Pointer<T> {
 
 abstract final class NativeApi {
   static Pointer<Void> get initializeApiDLData => Pointer<Void>.fromAddress(0);
+  static Pointer<NativeFunction<Int8 Function(Int64, Pointer<Dart_CObject>)>>
+  get postCObject => Pointer.fromAddress(0);
 }
 
 extension NativeFunctionPointer<NF extends Function>

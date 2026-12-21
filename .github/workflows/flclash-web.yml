@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_tag:
-        description: 'Target upstream FlClash tag (leave "latest" for newest stable release, e.g. v0.9.6)'
+        description: 'Target upstream FlClash tag (leave "latest" for newest stable release, e.g. v0.9.7)'
         required: false
         default: 'latest'
         type: string
@@ -27,7 +27,7 @@ permissions:
 env:
   UPSTREAM_REPO: 'chen08209/FlClash'
   IMAGE_NAME: flclash-web
-  FLUTTER_VERSION: '3.50.2'
+  FLUTTER_VERSION: '3.50.3'
   GO_VERSION: '1.27.3'
   SQLITE3_WASM_VERSION: '3.7.0'
   CA_BUNDLE: 'cacert-2026-09-25.pem'
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -e
           RAW_VER="$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' FlClash/pubspec.yaml | head -n 1)"
-          VERSION="${RAW_VER:-0.9.6}"
+          VERSION="${RAW_VER:-0.9.7}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           python3 scripts/prepare_web.py --apply
           cd FlClash

@@ -76,7 +76,8 @@ void main(List<String> args) async {
 }
 """
 
-RUST_API_PUBSPEC_WEB = """name: rust_api
+def make_native_pubspec_web(pkg_name: str) -> str:
+    return f"""name: {pkg_name}
 description: "Flutter Rust Bridge FFI package (Web shim mode)."
 version: 0.0.1
 publish_to: none
@@ -180,16 +181,17 @@ LIB_IMPORT_REWRITES = [
     ),
 ]
 
-CODE_FORGE_IMPORT_REWRITES = [
-    (
-        re.compile(r"""^(import|export)\s+['"]dart:io['"](.*)$""", re.MULTILINE),
-        r"\1 'package:rust_api/dart_io.dart'\2",
-    ),
-    (
-        re.compile(r"""^(import|export)\s+['"]dart:isolate['"](.*)$""", re.MULTILINE),
-        r"\1 'package:rust_api/dart_io.dart'\2",
-    ),
-]
+def make_code_forge_import_rewrites(native_pkg: str):
+    return [
+        (
+            re.compile(r"""^(import|export)\s+['"]dart:io['"](.*)$""", re.MULTILINE),
+            rf"\1 'package:{native_pkg}/dart_io.dart'\2",
+        ),
+        (
+            re.compile(r"""^(import|export)\s+['"]dart:isolate['"](.*)$""", re.MULTILINE),
+            rf"\1 'package:{native_pkg}/dart_io.dart'\2",
+        ),
+    ]
 
 
 def dedupe_imports(text: str) -> str:
@@ -197,8 +199,10 @@ def dedupe_imports(text: str) -> str:
     out_lines = []
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
-        if stripped.startswith("import 'package:fl_clash/web_shim/") or stripped.startswith(
-            "import 'package:rust_api/"
+        if (
+            stripped.startswith("import 'package:fl_clash/web_shim/")
+            or stripped.startswith("import 'package:rust_api/")
+            or stripped.startswith("import 'package:native/")
         ):
             if stripped in seen:
                 continue
@@ -238,9 +242,13 @@ def apply_patches():
                 shutil.copy2(src_path, dst_path)
 
     web_shim_dir = FLCLASH_DIR / "lib" / "web_shim"
-    rust_api_lib = FLCLASH_DIR / "plugins" / "rust_api" / "lib"
+    native_pkg = "native" if (FLCLASH_DIR / "plugins" / "native").exists() else "rust_api"
+    native_plugin_dir = FLCLASH_DIR / "plugins" / native_pkg
+    native_plugin_lib = native_plugin_dir / "lib"
+    native_plugin_lib.mkdir(parents=True, exist_ok=True)
+    print(f"[prepare_web] Detected upstream native plugin package: plugins/{native_pkg}")
 
-    # 1. Copy canonical core shims into plugins/rust_api/lib so both code_forge and fl_clash share identical types
+    # 1. Copy canonical core shims into plugins/<native_pkg>/lib so both code_forge and fl_clash share identical types
     shared_shim_files = [
         "js_bridge.dart",
         "vfs.dart",
@@ -253,56 +261,56 @@ def apply_patches():
     ]
     for fname in shared_shim_files:
         src = web_shim_dir / fname
-        dst = rust_api_lib / fname
+        dst = native_plugin_lib / fname
         save_original(backups, dst)
         shutil.copyfile(src, dst)
         created_files.append(str(dst.relative_to(FLCLASH_DIR)))
 
-        # Replace web_shim/<fname> with a re-export of package:rust_api/<fname>
+        # Replace web_shim/<fname> with a re-export of package:<native_pkg>/<fname>
         save_original(backups, src)
-        src.write_text(f"export 'package:rust_api/{fname}';\n", encoding="utf-8")
+        src.write_text(f"export 'package:{native_pkg}/{fname}';\n", encoding="utf-8")
 
-    # Copy rust_api.dart into plugins/rust_api/lib/rust_api.dart
-    rust_api_main_src = web_shim_dir / "rust_api.dart"
-    rust_api_main_dst = rust_api_lib / "rust_api.dart"
-    save_original(backups, rust_api_main_dst)
-    shutil.copyfile(rust_api_main_src, rust_api_main_dst)
+    # Copy rust_api.dart into plugins/<native_pkg>/lib/<native_pkg>.dart
+    native_main_src = web_shim_dir / "rust_api.dart"
+    native_main_dst = native_plugin_lib / f"{native_pkg}.dart"
+    save_original(backups, native_main_dst)
+    shutil.copyfile(native_main_src, native_main_dst)
 
-    save_original(backups, rust_api_main_src)
-    rust_api_main_src.write_text("export 'package:rust_api/rust_api.dart';\n", encoding="utf-8")
+    save_original(backups, native_main_src)
+    native_main_src.write_text(f"export 'package:{native_pkg}/{native_pkg}.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/editor.dart
-    rust_api_editor_entry = rust_api_lib / "editor.dart"
-    save_original(backups, rust_api_editor_entry)
-    rust_api_editor_entry.write_text("export 'rust_api_editor.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/editor.dart
+    native_editor_entry = native_plugin_lib / "editor.dart"
+    save_original(backups, native_editor_entry)
+    native_editor_entry.write_text("export 'rust_api_editor.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/window.dart
-    rust_api_window_entry = rust_api_lib / "window.dart"
-    if rust_api_window_entry.exists():
-        save_original(backups, rust_api_window_entry)
-        rust_api_window_entry.write_text("export 'rust_api_window.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/window.dart
+    native_window_entry = native_plugin_lib / "window.dart"
+    if native_window_entry.exists():
+        save_original(backups, native_window_entry)
+        native_window_entry.write_text("export 'rust_api_window.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/tray.dart
-    rust_api_tray_entry = rust_api_lib / "tray.dart"
-    if rust_api_tray_entry.exists():
-        save_original(backups, rust_api_tray_entry)
-        rust_api_tray_entry.write_text("export 'rust_api_tray.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/tray.dart
+    native_tray_entry = native_plugin_lib / "tray.dart"
+    if native_tray_entry.exists():
+        save_original(backups, native_tray_entry)
+        native_tray_entry.write_text("export 'rust_api_tray.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/lib/link.dart
-    rust_api_link_entry = rust_api_lib / "link.dart"
-    if rust_api_link_entry.exists():
-        save_original(backups, rust_api_link_entry)
-        rust_api_link_entry.write_text("export 'rust_api_link.dart';\n", encoding="utf-8")
+    # Update plugins/<native_pkg>/lib/link.dart
+    native_link_entry = native_plugin_lib / "link.dart"
+    if native_link_entry.exists():
+        save_original(backups, native_link_entry)
+        native_link_entry.write_text("export 'rust_api_link.dart';\n", encoding="utf-8")
 
-    # Update plugins/rust_api/pubspec.yaml
-    rust_api_pubspec = FLCLASH_DIR / "plugins" / "rust_api" / "pubspec.yaml"
-    save_original(backups, rust_api_pubspec)
-    rust_api_pubspec.write_text(RUST_API_PUBSPEC_WEB, encoding="utf-8")
+    # Update plugins/<native_pkg>/pubspec.yaml
+    native_pubspec = native_plugin_dir / "pubspec.yaml"
+    save_original(backups, native_pubspec)
+    native_pubspec.write_text(make_native_pubspec_web(native_pkg), encoding="utf-8")
 
-    # 2. Neutralize native build hooks in plugins/setup and plugins/rust_api
+    # 2. Neutralize native build hooks in plugins/setup and plugins/<native_pkg>
     for hook_path in [
         FLCLASH_DIR / "plugins" / "setup" / "hook" / "build.dart",
-        FLCLASH_DIR / "plugins" / "rust_api" / "hook" / "build.dart",
+        native_plugin_dir / "hook" / "build.dart",
     ]:
         if hook_path.exists():
             save_original(backups, hook_path)
@@ -604,10 +612,10 @@ def apply_patches():
             layout_path.write_text(content, encoding="utf-8")
 
     # Also export vfs.dart from dart_io.dart so WebFileSystem is in scope in action.dart
-    rust_dart_io = rust_api_lib / "dart_io.dart"
-    rust_dart_io_text = rust_dart_io.read_text(encoding="utf-8")
-    if "export 'vfs.dart';" not in rust_dart_io_text:
-        rust_dart_io.write_text("export 'vfs.dart';\n" + rust_dart_io_text, encoding="utf-8")
+    native_dart_io = native_plugin_lib / "dart_io.dart"
+    native_dart_io_text = native_dart_io.read_text(encoding="utf-8")
+    if "export 'vfs.dart';" not in native_dart_io_text:
+        native_dart_io.write_text("export 'vfs.dart';\n" + native_dart_io_text, encoding="utf-8")
 
     # 4f. Update external-controller default bind address to 0.0.0.0:9090 for Docker/remote access
     enum_path = FLCLASH_DIR / "lib" / "enum" / "enum.dart"
@@ -1053,11 +1061,12 @@ def apply_patches():
             patched_count += 1
 
     # 6. Rewrite imports in FlClash/plugins/code_forge/lib/**/*.dart
+    code_forge_rewrites = make_code_forge_import_rewrites(native_pkg)
     code_forge_lib = FLCLASH_DIR / "plugins" / "code_forge" / "lib"
     for dart_file in code_forge_lib.rglob("*.dart"):
         original = dart_file.read_text(encoding="utf-8")
         modified = original
-        for pattern, repl in CODE_FORGE_IMPORT_REWRITES:
+        for pattern, repl in code_forge_rewrites:
             modified = pattern.sub(repl, modified)
         modified = dedupe_imports(modified)
         if modified != original:
