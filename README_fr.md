@@ -46,6 +46,7 @@
 
 - **2026-12-21 (`v0.9.7`)**
   - Synchronisé avec la version amont FlClash `v0.9.7` (avec mise à jour du noyau Rust **Concord**) et adapté le pipeline de compilation ainsi que les couches de compatibilité Web au renommage `plugins/native`, à `ffi_channel` et à Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
+  - Correction du démarrage automatique sans interface qui ne lançait pas le noyau après un redémarrage du conteneur/serveur sans ouvrir l'interface Web, en rejouant l'état sauvegardé de Concord (`accepted.json` ou ancien `config.yaml`) au démarrage ([#9](https://github.com/libzonda/FlClash-web/issues/9), [`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)).
 - **2026-12-16 (`v0.9.6`)**
   - Synchronisé avec la version amont FlClash `v0.9.6`, migrant de l'ancien noyau Clash.Meta vers le nouveau noyau Rust **Concord** ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
   - Correction du gel de l'interface Web pendant plusieurs secondes lors de la mise à jour des abonnements en remplaçant les requêtes XHR synchrones (`syncBinaryWrite` / `syncJsonRequest`) par `fetch` non bloquant + `Uint8Array` brut, `/api/fs/copy` côté serveur et la persistance SQLite avec anti-rebond ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).

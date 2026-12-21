@@ -46,6 +46,7 @@
 
 - **2026-12-21 (`v0.9.7`)**
   - 同步升级至上游 FlClash `v0.9.7`（更新 Rust **Concord** 内核），适配上游 `plugins/native` 目录变更、`ffi_channel` Web 兼容层及 Flutter `3.50.3` 构建链路（[`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)）。
+  - 修复开启「自动运行」后容器/服务器重启时需打开 Web UI 核心才会启动的问题：服务端启动时通过 Concord 原生 `source.replay` 无损重放已保存状态（`accepted.json` / 旧版 `config.yaml`）自动拉起核心与端口监听（[#9](https://github.com/libzonda/FlClash-web/issues/9)，[`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)）。
 - **2026-12-16 (`v0.9.6`)**
   - 同步升级至上游 FlClash `v0.9.6`，内核切换为全新的 Rust **Concord**（[`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)）。
   - 修复更新订阅时 Web UI 主线程卡死数秒的问题：将异步文件读写改为非阻塞 `fetch` + 原始 `Uint8Array` 传输、文件复制改为服务端 `/api/fs/copy`，并对 SQLite 落盘增加事务合并与防抖异步上传（[#6](https://github.com/libzonda/FlClash-web/issues/6)，[`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)）。
