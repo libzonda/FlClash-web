@@ -44,6 +44,8 @@
 
 ## 更新日志
 
+- **2026-12-21 (`v0.9.7`)**
+  - 同步升级至上游 FlClash `v0.9.7`（更新 Rust **Concord** 内核），适配上游 `plugins/native` 目录变更、`ffi_channel` Web 兼容层及 Flutter `3.50.3` 构建链路（[`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)）。
 - **2026-12-16 (`v0.9.6`)**
   - 同步升级至上游 FlClash `v0.9.6`，内核切换为全新的 Rust **Concord**（[`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)）。
   - 修复更新订阅时 Web UI 主线程卡死数秒的问题：将异步文件读写改为非阻塞 `fetch` + 原始 `Uint8Array` 传输、文件复制改为服务端 `/api/fs/copy`，并对 SQLite 落盘增加事务合并与防抖异步上传（[#6](https://github.com/libzonda/FlClash-web/issues/6)，[`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)）。

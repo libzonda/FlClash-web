@@ -44,6 +44,8 @@
 
 ## Журнал изменений
 
+- **2026-12-21 (`v0.9.7`)**
+  - Синхронизация с FlClash `v0.9.7` (с обновлённым ядром **Concord** на Rust) и адаптация сборки и Web-прослоек под переименование `plugins/native`, `ffi_channel` и Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
 - **2026-12-16 (`v0.9.6`)**
   - Синхронизация с FlClash `v0.9.6`: переход со старого ядра Clash.Meta на новое ядро **Concord** на Rust ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
   - Исправлено зависание веб-интерфейса на несколько секунд при обновлении подписок: синхронные XHR (`syncBinaryWrite` / `syncJsonRequest`) заменены на неблокирующий `fetch` + сырой `Uint8Array`, серверное копирование `/api/fs/copy` и отложенную запись SQLite ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).

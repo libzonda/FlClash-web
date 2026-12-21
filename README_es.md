@@ -44,6 +44,8 @@
 
 ## Registro de cambios
 
+- **2026-12-21 (`v0.9.7`)**
+  - Sincronizado con FlClash `v0.9.7` (con actualización del núcleo Rust **Concord**) y adaptado el flujo de compilación y las capas de compatibilidad Web para el cambio de nombre `plugins/native`, `ffi_channel` y Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
 - **2026-12-16 (`v0.9.6`)**
   - Sincronizado con FlClash `v0.9.6`, migrando del antiguo núcleo Clash.Meta al nuevo núcleo Rust **Concord** ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
   - Se corrigió el bloqueo de la interfaz Web durante varios segundos al actualizar suscripciones, reemplazando XHR síncrono (`syncBinaryWrite` / `syncJsonRequest`) por `fetch` no bloqueante + `Uint8Array` sin procesar, `/api/fs/copy` en el servidor y persistencia SQLite con rebote ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).

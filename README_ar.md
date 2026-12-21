@@ -44,6 +44,8 @@
 
 ## سجل التغييرات
 
+- **2026-12-21 (`v0.9.7`)**
+  - المزامنة مع إصدار FlClash الأصلي `v0.9.7` (مع تحديث نواة **Concord** بلغة Rust)، وتكييف مسار البناء وطبقة التوافق للويب مع إعادة تسمية `plugins/native` و`ffi_channel` وFlutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
 - **2026-12-16 (`v0.9.6`)**
   - المزامنة مع إصدار FlClash الأصلي `v0.9.6` والانتقال من نواة Clash.Meta القديمة إلى نواة **Concord** الجديدة المكتوبة بلغة Rust ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
   - إصلاح تجمد واجهة الويب لعدة ثوانٍ عند تحديث الاشتراكات عبر استبدال طلبات XHR المتزامنة (`syncBinaryWrite` / `syncJsonRequest`) بطلبات `fetch` غير حاصرة + `Uint8Array` خام، والنسخ على الخادم `/api/fs/copy`، وحفظ SQLite المؤجل ([#6](https://github.com/libzonda/FlClash-web/issues/6)، [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).

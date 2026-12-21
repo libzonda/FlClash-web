@@ -44,6 +44,8 @@
 
 ## Changelog
 
+- **2026-12-21 (`v0.9.7`)**
+  - Synced with upstream FlClash `v0.9.7` (with updated Rust **Concord** core) and adapted the Web build pipeline and shims for the `plugins/native` rename, `ffi_channel`, and Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
 - **2026-12-16 (`v0.9.6`)**
   - Synced with upstream FlClash `v0.9.6`, migrating from the legacy Clash.Meta core to the new Rust **Concord** core ([`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)).
   - Fixed Web UI freezing for several seconds during subscription updates by replacing synchronous XHR (`syncBinaryWrite` / `syncJsonRequest`) with non-blocking `fetch` + raw `Uint8Array`, server-side `/api/fs/copy`, and debounced SQLite persistence ([#6](https://github.com/libzonda/FlClash-web/issues/6), [`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)).
