@@ -44,6 +44,8 @@
 
 ## 更新日志
 
+- **2026-12-27 (`v0.9.7`)**
+  - 优化 Web 端长连接稳定性与使用体验（不增改任何功能）：服务端增加 WebSocket Ping/Pong 心跳保活（25s）与失活清理，前端增加页面获焦/恢复可见/网络恢复自动重连（先探测后端可达性再重连）；修复刷新网页后「运行时长」重新计时的问题，改以服务端核心真实启动时间为准；将 Web 端检查更新指向 `libzonda/FlClash-web` 并优先走 Release 重定向查询，避免 GitHub API `403` 限流与 Pre 通道 `SHA256SUMS` 报错（[#7](https://github.com/libzonda/FlClash-web/issues/7)）。
 - **2026-12-21 (`v0.9.7`)**
   - 同步升级至上游 FlClash `v0.9.7`（更新 Rust **Concord** 内核），适配上游 `plugins/native` 目录变更、`ffi_channel` Web 兼容层及 Flutter `3.50.3` 构建链路（[`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)）。
   - 修复开启「自动运行」后容器/服务器重启时需打开 Web UI 核心才会启动的问题：服务端启动时通过 Concord 原生 `source.replay` 无损重放已保存状态（`accepted.json` / 旧版 `config.yaml`）自动拉起核心与端口监听（[#9](https://github.com/libzonda/FlClash-web/issues/9)，[`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)）。

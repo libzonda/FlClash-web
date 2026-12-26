@@ -44,6 +44,8 @@
 
 ## Registro de cambios
 
+- **2026-12-27 (`v0.9.7`)**
+  - Mejoras de estabilidad y experiencia Web sin añadir ni modificar funciones: keepalive Ping/Pong de WebSocket en servidor (25s) con reconexión automática al recuperar foco, visibilidad o red; conservación del tiempo real de inicio del núcleo al recargar la página; comprobación de actualizaciones dirigida a `libzonda/FlClash-web` priorizando redirección HTTP para evitar límites `403` de GitHub API y errores de `SHA256SUMS` en el canal Pre ([#7](https://github.com/libzonda/FlClash-web/issues/7)).
 - **2026-12-21 (`v0.9.7`)**
   - Sincronizado con FlClash `v0.9.7` (con actualización del núcleo Rust **Concord**) y adaptado el flujo de compilación y las capas de compatibilidad Web para el cambio de nombre `plugins/native`, `ffi_channel` y Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
   - Se corrigió que «Auto Run» no iniciara el núcleo automáticamente tras reiniciar el contenedor/servidor sin abrir la interfaz Web, reproduciendo el estado guardado de Concord (`accepted.json` o `config.yaml` heredado) al arrancar ([#9](https://github.com/libzonda/FlClash-web/issues/9), [`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)).

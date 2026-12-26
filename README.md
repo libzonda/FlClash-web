@@ -44,6 +44,8 @@
 
 ## Changelog
 
+- **2026-12-27 (`v0.9.7`)**
+  - Improved Web UI stability and UX without modifying upstream features: added server-side WebSocket Ping/Pong keepalive (25s) with read timeout cleanup and automatic focus/visibility/online reconnect; preserved server core start time across page refreshes so the runtime clock stays accurate; redirected Web update checks to `libzonda/FlClash-web` using redirect-first lookup to avoid GitHub API `403` rate limits and Pre-release `SHA256SUMS` errors ([#7](https://github.com/libzonda/FlClash-web/issues/7)).
 - **2026-12-21 (`v0.9.7`)**
   - Synced with upstream FlClash `v0.9.7` (with updated Rust **Concord** core) and adapted the Web build pipeline and shims for the `plugins/native` rename, `ffi_channel`, and Flutter `3.50.3` ([`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)).
   - Fixed headless Auto Run not starting the core automatically after container/server restarts without opening the Web UI by replaying saved Concord state (`accepted.json` / legacy `config.yaml`) on startup ([#9](https://github.com/libzonda/FlClash-web/issues/9), [`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)).
