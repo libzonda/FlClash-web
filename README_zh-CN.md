@@ -49,18 +49,8 @@
 - **2026-12-21 (`v0.9.7`)**
   - 同步升级至上游 FlClash `v0.9.7`（更新 Rust **Concord** 内核），适配上游 `plugins/native` 目录变更、`ffi_channel` Web 兼容层及 Flutter `3.50.3` 构建链路（[`761f098`](https://github.com/libzonda/FlClash-web/commit/761f098)）。
   - 修复开启「自动运行」后容器/服务器重启时需打开 Web UI 核心才会启动的问题：服务端启动时通过 Concord 原生 `source.replay` 无损重放已保存状态（`accepted.json` / 旧版 `config.yaml`）自动拉起核心与端口监听（[#9](https://github.com/libzonda/FlClash-web/issues/9)，[`bd20692`](https://github.com/libzonda/FlClash-web/commit/bd20692)）。
-- **2026-12-16 (`v0.9.6`)**
-  - 同步升级至上游 FlClash `v0.9.6`，内核切换为全新的 Rust **Concord**（[`fc15949`](https://github.com/libzonda/FlClash-web/commit/fc15949)）。
-  - 修复更新订阅时 Web UI 主线程卡死数秒的问题：将异步文件读写改为非阻塞 `fetch` + 原始 `Uint8Array` 传输、文件复制改为服务端 `/api/fs/copy`，并对 SQLite 落盘增加事务合并与防抖异步上传（[#6](https://github.com/libzonda/FlClash-web/issues/6)，[`b3b6d5b`](https://github.com/libzonda/FlClash-web/commit/b3b6d5b)）。
-  - 小提示：新版默认主题色已调整为橙色，可在 **工具 -> 主题** 中自行修改。
-- **2026-12-11 (`v0.9.5`)**
-  - 修复 Docker 镜像硬编码 `CMD` 参数导致环境变量 `FLCLASH_WEB_LISTEN` / `FLCLASH_DATA_DIR` 不生效的问题（[#5](https://github.com/libzonda/FlClash-web/issues/5)，[`b4cdfb3`](https://github.com/libzonda/FlClash-web/commit/b4cdfb3)）。
-- **2026-12-09 (`v0.9.5`)**
-  - 修复 Web 端 `HiddenWindowFocusGuard` 导致所有文本输入框无法聚焦输入的问题（[#3](https://github.com/libzonda/FlClash-web/issues/3)，[`13acab4`](https://github.com/libzonda/FlClash-web/commit/13acab4)）。
-- **2026-11-25 (`v0.9.4`)**
-  - 修复 TUN / Fake-IP 模式下内网 IP 展示优先级及配置变更后未及时刷新的问题（[`5707228`](https://github.com/libzonda/FlClash-web/commit/5707228)）。
-- **2026-11-22 (`v0.9.4`)**
-  - 修复 `v0.9.4` Web 端因 `flutter_rust_bridge` 原生调用导致启动失败的问题（[#2](https://github.com/libzonda/FlClash-web/issues/2)，[`d98f25a`](https://github.com/libzonda/FlClash-web/commit/d98f25a)）。
+
+[查看完整更新日志](CHANGELOG.md#中文)
 
 ---
 
